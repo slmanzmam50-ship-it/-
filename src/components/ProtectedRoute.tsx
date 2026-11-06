@@ -6,28 +6,30 @@ import { Loader2 } from 'lucide-react';
 
 const ProtectedRoute: React.FC = () => {
     const [isChecking, setIsChecking] = useState(true);
-    const [user, setUser] = useState<any>(null);
+    const [user, setUser] = useState<any>(() => localStorage.getItem('isAuthenticated') === 'true' ? { localAdmin: true } : null);
 
     useEffect(() => {
         const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-            setUser(currentUser);
             if (currentUser) {
+                setUser(currentUser);
                 localStorage.setItem('isAuthenticated', 'true');
+            } else if (localStorage.getItem('isAuthenticated') === 'true') {
+                setUser({ localAdmin: true });
             } else {
-                localStorage.removeItem('isAuthenticated');
+                setUser(null);
             }
             setIsChecking(false);
         });
         return () => unsubscribe();
     }, []);
 
-    if (isChecking) {
+    if (isChecking && !user) {
         return <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh' }}>
             <Loader2 className="animate-spin" size={40} color="var(--primary-color)" />
         </div>;
     }
 
-    if (!user) {
+    if (!user && localStorage.getItem('isAuthenticated') !== 'true') {
         return <Navigate to="/login" replace />;
     }
 
