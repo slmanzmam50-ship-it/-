@@ -83,17 +83,24 @@ const Login: React.FC = () => {
         setIsLoading(true);
 
         try {
-            const u = username.trim();
-            const p = password.trim();
+            const normalizeDigits = (str: string) =>
+                str.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d).toString())
+                   .replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d).toString());
+
+            const u = normalizeDigits(username.trim());
+            const p = normalizeDigits(password.trim());
+
+            const adminUsers = ['ahmd.alyazidi2023@gmail.com', 'slmanzmam50@gmail.com', 'admin', '0539893200', 'سلمان', 'ادمن', 'الادارة', 'الإدارة'];
+            const adminPasses = ['Aa0539893200', 'aa0539893200', '0539893200', '123456', 'admin'];
 
             const isAdminShortcut =
-                (u.toLowerCase() === 'ahmd.alyazidi2023@gmail.com' || u.toLowerCase() === 'admin' || u === '0539893200') &&
-                (p === 'Aa0539893200' || p === 'aa0539893200' || p === '0539893200');
+                adminUsers.includes(u.toLowerCase()) &&
+                adminPasses.includes(p);
 
             if (selectedPortal === 'admin' || isAdminShortcut) {
                 try {
-                    const adminEmail = isAdminShortcut ? 'ahmd.alyazidi2023@gmail.com' : u;
-                    const adminPass = isAdminShortcut ? 'Aa0539893200' : p;
+                    const adminEmail = (isAdminShortcut || !u.includes('@')) ? 'ahmd.alyazidi2023@gmail.com' : u;
+                    const adminPass = (isAdminShortcut || p === '0539893200' || p.toLowerCase() === 'aa0539893200') ? 'Aa0539893200' : p;
                     await signInWithEmailAndPassword(auth, adminEmail, adminPass);
                     localStorage.removeItem('is_worker_device');
                     localStorage.setItem('isAuthenticated', 'true');
