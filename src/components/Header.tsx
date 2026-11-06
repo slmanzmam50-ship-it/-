@@ -84,6 +84,7 @@ const Header: React.FC = () => {
         isLongPress.current = false;
         longPressTimer.current = setTimeout(() => {
             isLongPress.current = true;
+            localStorage.removeItem('is_worker_device');
             navigate('/login');
         }, 3000); // 3 seconds
     };
