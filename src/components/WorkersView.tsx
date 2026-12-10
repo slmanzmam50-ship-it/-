@@ -1,11 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Users, Activity, Trash2, Edit2, Download, Share2, ChevronDown, ChevronUp } from 'lucide-react';
+import { Users, Activity, Trash2, Edit2, Download, Share2, ChevronDown, ChevronUp, KeyRound, LayoutGrid, List } from 'lucide-react';
 import type { Worker, WorkerOperation, Branch } from '../types';
-import { subscribeToWorkers, addWorker, updateWorker, deleteWorker, subscribeToWorkerOperations, updateWorkerOperation, addWorkerOperation, deleteWorkerOperation } from '../services/storage';
+import { subscribeToWorkers, addWorker, updateWorker, deleteWorker, resetWorkerPassword, subscribeToWorkerOperations, updateWorkerOperation, addWorkerOperation, deleteWorkerOperation } from '../services/storage';
+import { calculateOperationsSummary } from '../utils/operationsMath';
 import toast from 'react-hot-toast';
-import * as XLSX from 'xlsx';
-import { db } from '../services/firebase';
-import { doc, setDoc } from 'firebase/firestore';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import ReconciliationModal from './ReconciliationModal';
 
@@ -30,6 +28,11 @@ const WorkersView: React.FC<Props> = ({ branches }) => {
     const [isAdding, setIsAdding] = useState(false);
 
     const [isWorkersOpen, setIsWorkersOpen] = useState(false);
+    const [workersViewMode, setWorkersViewMode] = useState<'table' | 'cards'>(() => {
+        const saved = localStorage.getItem('admin_list_view_mode');
+        if (saved === 'table' || saved === 'cards') return saved;
+        return typeof window !== 'undefined' && window.innerWidth <= 768 ? 'cards' : 'table';
+    });
     
     // Operations Filters
     const [dateFilter, setDateFilter] = useState<'today' | 'yesterday' | 'week' | 'month' | 'all' | 'custom'>('today');
@@ -95,6 +98,10 @@ const WorkersView: React.FC<Props> = ({ branches }) => {
             toast.error('الرجاء تعبئة جميع الحقول');
             return;
         }
+        if (password.length < 6) {
+            toast.error('كلمة المرور يجب أن تكون 6 أحرف أو أرقام على الأقل');
+            return;
+        }
         
         // check if username exists
         if (workers.some(w => w.username === username)) {
@@ -111,7 +118,7 @@ const WorkersView: React.FC<Props> = ({ branches }) => {
             setName(''); setUsername(''); setPassword(''); setBranchId(''); setRole('worker'); setCanManageSafe(false); setCanEditSafe(false); setCanManageBusSafe(false);
         } catch (error) {
             console.error(error);
-            toast.error('فشل في إضافة العامل');
+            toast.error(error instanceof Error ? error.message : 'فشل في إضافة العامل');
         } finally {
             setIsAdding(false);
         }
@@ -164,7 +171,7 @@ const WorkersView: React.FC<Props> = ({ branches }) => {
         }
     };
 
-    const handleExportExcel = () => {
+    const handleExportExcel = async () => {
         if (filteredOperations.length === 0) {
             toast.error('لا توجد عمليات للتصدير');
             return;
@@ -181,6 +188,7 @@ const WorkersView: React.FC<Props> = ({ branches }) => {
             'سبب الخرج': op.expenseReason || 'لا يوجد'
         }));
 
+        const XLSX = await import('xlsx');
         const ws = XLSX.utils.json_to_sheet(data);
         ws['!dir'] = 'rtl';
         const wb = XLSX.utils.book_new();
@@ -199,15 +207,16 @@ const WorkersView: React.FC<Props> = ({ branches }) => {
         return true;
     });
 
-    const totalIncome = filteredOperations.reduce((sum, op) => sum + (op.isCashLoan ? 0 : (op.price || 0)), 0);
-    const totalNormalExpenses = filteredOperations.reduce((sum, op) => sum + (!op.isCashLoan ? ((op.expenseAmount || 0) + (op.tipAmount || 0)) : 0), 0);
-    const totalCashLoans = filteredOperations.reduce((sum, op) => sum + (op.isCashLoan ? (op.expenseAmount || 0) : 0), 0);
-    const totalExpenses = totalNormalExpenses + totalCashLoans;
-    const totalNetwork = filteredOperations.reduce((sum, op) => sum + (op.paymentMethod === 'network' && !op.isCashLoan ? (op.price || 0) : 0), 0);
-    const totalCredit = filteredOperations.reduce((sum, op) => sum + (op.paymentMethod === 'credit' && op.hasInvoice && !op.isCashLoan ? (op.price || 0) : 0), 0);
-    const totalWorkerDebt = filteredOperations.reduce((sum, op) => sum + (op.paymentMethod === 'credit' && !op.hasInvoice && !op.isCashLoan ? (op.price || 0) : 0), 0);
-    const totalCashSales = filteredOperations.reduce((sum, op) => sum + (op.paymentMethod === 'cash' && !op.isCashLoan ? (op.price || 0) : 0), 0);
-    const expectedCash = totalIncome - totalNetwork - totalCredit - totalWorkerDebt - totalExpenses;
+    const {
+        totalIncome,
+        totalNormalExpenses,
+        totalCashLoans,
+        totalNetwork,
+        totalCredit,
+        totalWorkerDebt,
+        totalCashSales,
+        expectedCash,
+    } = calculateOperationsSummary(filteredOperations);
 
     const workerStatsMap = new Map();
     filteredOperations.forEach(op => {
@@ -222,18 +231,34 @@ const WorkersView: React.FC<Props> = ({ branches }) => {
     const workerChartData = Array.from(workerStatsMap.values()).sort((a, b) => b.income - a.income);
 
     const handleShareWorker = (w: Worker) => {
-        const shareText = `👋 مرحباً ${w.name}،\n\nإليك بيانات الدخول الخاصة بك لبوابة العمال:\n\n👤 اسم المستخدم: ${w.username}\n🔑 كلمة المرور: ${w.password}\n\nرابط الدخول:\n${window.location.origin}/worker-login`;
+        const shareText = `👋 مرحباً ${w.name}،\n\nإليك بيانات الدخول الخاصة بك لبوابة العمال:\n\n👤 اسم المستخدم: ${w.username}\n\nرابط الدخول:\n${window.location.origin}/worker-login`;
         const encodedText = encodeURIComponent(shareText);
         window.open(`https://wa.me/?text=${encodedText}`, '_blank');
+    };
+
+    const handleResetWorkerPassword = async (w: Worker) => {
+        const newPass = window.prompt(`أدخل كلمة المرور الجديدة للعامل "${w.name}" (6 أحرف/أرقام على الأقل):`);
+        if (!newPass) return;
+        if (newPass.trim().length < 6) {
+            toast.error('كلمة المرور يجب أن لا تقل عن 6 أحرف/أرقام');
+            return;
+        }
+        try {
+            await resetWorkerPassword(w, newPass.trim());
+            toast.success('تم تحديث كلمة مرور العامل بنجاح 🔐');
+        } catch (e) {
+            console.error(e);
+            toast.error('فشل تحديث كلمة المرور');
+        }
     };
 
     const updateWorkerRole = async (w: Worker) => {
         const newRole = w.role === 'supervisor' ? 'worker' : 'supervisor';
         if (window.confirm('هل تريد تغيير صلاحية هذا العامل إلى: ' + (newRole === 'supervisor' ? 'مشرف فرع' : 'عامل عادي') + '؟')) {
             try {
-                await setDoc(doc(db, 'workers', w.id), { role: newRole }, { merge: true });
+                await updateWorker({ ...w, role: newRole });
                 toast.success('تم تحديث الصلاحية بنجاح');
-            } catch (e) {
+            } catch {
                 toast.error('حدث خطأ أثناء التحديث');
             }
         }
@@ -327,12 +352,75 @@ const WorkersView: React.FC<Props> = ({ branches }) => {
                         إضافة عامل
                     </button>
                 </form>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '16px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '16px' }}>
+                    <div className="admin-view-controls">
+                        <button
+                            type="button"
+                            onClick={() => setWorkersViewMode('cards')}
+                            className={`admin-pill-chip ${workersViewMode === 'cards' ? 'active' : ''}`}
+                        >
+                            <LayoutGrid size={14} /> بطاقات
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setWorkersViewMode('table')}
+                            className={`admin-pill-chip ${workersViewMode === 'table' ? 'active' : ''}`}
+                        >
+                            <List size={14} /> جدول مضغوط
+                        </button>
+                    </div>
                     <button onClick={() => setShowArchived(!showArchived)} style={{ padding: '8px 16px', background: showArchived ? 'rgba(239,68,68,0.1)' : 'var(--bg-color)', color: showArchived ? 'var(--error)' : 'var(--text-secondary)', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 700, fontSize: '13px' }}>
                         {showArchived ? 'إخفاء العمال المؤرشفين' : 'عرض العمال المؤرشفين'}
                     </button>
                 </div>
 
+                {workersViewMode === 'cards' ? (
+                    <div className="admin-cards-grid">
+                        {displayedWorkers.length === 0 ? (
+                            <div className="mobile-data-card" style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>لا يوجد عمال</div>
+                        ) : displayedWorkers.map(w => (
+                            <div key={w.id} className="admin-data-card" style={{ opacity: w.isActive === false ? 0.65 : 1 }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+                                    <div>
+                                        <div style={{ fontWeight: 800, fontSize: '14.5px' }}>
+                                            {w.name} {w.isActive === false && <span style={{ color: 'var(--error)', fontSize: '11px' }}>(مؤرشف)</span>}
+                                        </div>
+                                        <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                                            {branches.find(b => b.id === w.branchId)?.name || 'غير محدد'} • <code>{w.username}</code>
+                                        </div>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => updateWorkerRole(w)}
+                                        style={{ padding: '4px 9px', borderRadius: '8px', border: 'none', cursor: 'pointer', fontSize: '11.5px', fontWeight: 800, background: w.role === 'supervisor' ? 'var(--primary-color)' : 'var(--bg-color)', color: w.role === 'supervisor' ? '#fff' : 'var(--text-secondary)' }}
+                                        title="اضغط لتغيير المنصب"
+                                    >
+                                        {w.role === 'supervisor' ? 'مشرف فرع' : 'عامل'}
+                                    </button>
+                                </div>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer', background: w.canManageSafe ? 'rgba(16,185,129,0.1)' : 'var(--bg-color)', color: w.canManageSafe ? 'var(--success)' : 'var(--text-secondary)', padding: '5px 8px', borderRadius: '8px', border: '1px solid var(--border-color)', fontSize: '11.5px', fontWeight: 700 }}>
+                                        <input type="checkbox" checked={w.canManageSafe || false} onChange={async (e) => { await updateWorker({ ...w, canManageSafe: e.target.checked }); toast.success('تم تحديث صلاحية الصندوق'); }} />
+                                        الصندوق
+                                    </label>
+                                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer', background: w.canEditSafe ? 'rgba(249,115,22,0.1)' : 'var(--bg-color)', color: w.canEditSafe ? 'var(--accent-orange)' : 'var(--text-secondary)', padding: '5px 8px', borderRadius: '8px', border: '1px solid var(--border-color)', fontSize: '11.5px', fontWeight: 700 }}>
+                                        <input type="checkbox" checked={w.canEditSafe || false} onChange={async (e) => { await updateWorker({ ...w, canEditSafe: e.target.checked }); toast.success('تم تحديث صلاحية الحذف والتعديل'); }} />
+                                        حذف/تعديل
+                                    </label>
+                                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer', background: w.canManageBusSafe ? 'rgba(249,115,22,0.1)' : 'var(--bg-color)', color: w.canManageBusSafe ? 'var(--accent-orange)' : 'var(--text-secondary)', padding: '5px 8px', borderRadius: '8px', border: '1px solid var(--border-color)', fontSize: '11.5px', fontWeight: 700 }}>
+                                        <input type="checkbox" checked={w.canManageBusSafe || false} onChange={async (e) => { await updateWorker({ ...w, canManageBusSafe: e.target.checked }); toast.success('تم تحديث صلاحية الباص'); }} />
+                                        الباص
+                                    </label>
+                                </div>
+                                <div style={{ display: 'flex', gap: '8px', paddingTop: '6px', borderTop: '1px solid var(--border-color)' }}>
+                                    {w.isActive !== false && <button onClick={() => handleShareWorker(w)} style={{ flex: 1, padding: '7px', background: 'rgba(16,185,129,0.1)', color: 'var(--success)', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}><Share2 size={14} /> واتساب</button>}
+                                    {w.isActive !== false && <button onClick={() => handleResetWorkerPassword(w)} style={{ flex: 1, padding: '7px', background: 'rgba(59,130,246,0.1)', color: 'var(--primary-color)', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}><KeyRound size={14} /> كلمة المرور</button>}
+                                    <button onClick={() => handleDeleteWorker(w.id)} style={{ padding: '7px 10px', background: w.isActive === false ? 'transparent' : 'rgba(239,68,68,0.1)', color: w.isActive === false ? 'var(--text-secondary)' : 'var(--error)', border: 'none', borderRadius: '8px', cursor: w.isActive === false ? 'not-allowed' : 'pointer' }} disabled={w.isActive === false} title={w.isActive === false ? 'مؤرشف مسبقاً' : 'أرشفة العامل'}><Trash2 size={15} /></button>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                ) : (
                 <div style={{ overflowX: 'auto' }}>
                     <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'right' }}>
                         <thead>
@@ -391,6 +479,7 @@ const WorkersView: React.FC<Props> = ({ branches }) => {
                                     <td style={{ padding: '10px' }}>
                                         <div style={{ display: 'flex', gap: '8px' }}>
                                             {w.isActive !== false && <button onClick={() => handleShareWorker(w)} style={{ padding: '6px', background: 'rgba(16,185,129,0.1)', color: 'var(--success)', border: 'none', borderRadius: '6px', cursor: 'pointer' }} title="مشاركة عبر الواتساب"><Share2 size={16} /></button>}
+                                            {w.isActive !== false && <button onClick={() => handleResetWorkerPassword(w)} style={{ padding: '6px', background: 'rgba(59,130,246,0.1)', color: 'var(--primary-color)', border: 'none', borderRadius: '6px', cursor: 'pointer' }} title="تغيير كلمة المرور"><KeyRound size={16} /></button>}
                                             <button onClick={() => handleDeleteWorker(w.id)} style={{ padding: '6px', background: w.isActive === false ? 'transparent' : 'rgba(239,68,68,0.1)', color: w.isActive === false ? 'var(--text-secondary)' : 'var(--error)', border: 'none', borderRadius: '6px', cursor: w.isActive === false ? 'not-allowed' : 'pointer' }} disabled={w.isActive === false} title={w.isActive === false ? 'مؤرشف مسبقاً' : 'أرشفة العامل'}><Trash2 size={16} /></button>
                                         </div>
                                     </td>
@@ -400,6 +489,7 @@ const WorkersView: React.FC<Props> = ({ branches }) => {
                         </tbody>
                     </table>
                 </div>
+                )}
                 </div>
                 )}
             </div>
@@ -418,18 +508,18 @@ const WorkersView: React.FC<Props> = ({ branches }) => {
                             <option value="all">كل العمال</option>
                             {workers.map(w => <option key={w.id} value={w.id}>{w.name} {!w.isActive && '(�����)'}</option>)}
                         </select>
-                        <select value={paymentFilter} onChange={e => setPaymentFilter(e.target.value as any)} style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none' }}>
+                        <select value={paymentFilter} onChange={e => setPaymentFilter(e.target.value as 'all' | 'cash' | 'network')} style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none' }}>
                             <option value="all">الكل (طرق الدفع)</option>
                             <option value="cash">كاش فقط</option>
                             <option value="network">شبكة فقط</option>
                             <option value="credit">آجل فقط</option>
                         </select>
-                        <select value={invoiceFilter} onChange={e => setInvoiceFilter(e.target.value as any)} style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none' }}>
+                        <select value={invoiceFilter} onChange={e => setInvoiceFilter(e.target.value as 'all' | 'with_invoice' | 'without_invoice')} style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none' }}>
                             <option value="all">الكل (الفواتير)</option>
                             <option value="with_invoice">بفاتورة فقط</option>
                             <option value="without_invoice">بدون فاتورة فقط</option>
                         </select>
-                        <select value={dateFilter} onChange={e => setDateFilter(e.target.value as any)} style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none' }}>
+                        <select value={dateFilter} onChange={e => setDateFilter(e.target.value as 'today' | 'yesterday' | 'week' | 'month' | 'all' | 'custom')} style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none' }}>
                             <option value="today">اليوم</option>
                             <option value="yesterday">الأمس</option>
                             <option value="week">آخر أسبوع</option>
@@ -613,7 +703,7 @@ const WorkersView: React.FC<Props> = ({ branches }) => {
                             </div>
                             <div>
                                 <label style={{ display: 'block', marginBottom: '8px', fontWeight: 700, fontSize: '14px' }}>طريقة الدفع</label>
-                                <select value={editPaymentMethod} onChange={e => setEditPaymentMethod(e.target.value as any)} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none' }}>
+                                <select value={editPaymentMethod} onChange={e => setEditPaymentMethod(e.target.value as 'cash' | 'network' | 'credit')} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none' }}>
                                     <option value="cash">كاش</option>
                                     <option value="network">شبكة</option>
                                     <option value="credit">آجل</option>
@@ -681,7 +771,7 @@ const WorkersView: React.FC<Props> = ({ branches }) => {
                                     <div style={{ display: 'flex', gap: '16px' }}>
                                         <div style={{ flex: 1 }}>
                                             <label style={{ display: 'block', marginBottom: '8px', fontWeight: 700, fontSize: '14px' }}>طريقة الدفع</label>
-                                            <select value={newOpData.paymentMethod} onChange={e => setNewOpData({...newOpData, paymentMethod: e.target.value as any})} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none' }}>
+                                            <select value={newOpData.paymentMethod} onChange={e => setNewOpData({...newOpData, paymentMethod: e.target.value as 'cash' | 'network' | 'credit'})} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none' }}>
                                                 <option value="cash">كاش</option>
                                                 <option value="network">شبكة</option>
                                                 <option value="credit">آجل</option>

@@ -51,15 +51,16 @@ export const testFirebaseConnection = async (): Promise<{ canRead: boolean; canW
         
         // Cleanup (don't await, don't care if it fails)
         deleteDoc(testDocRef).catch(() => {});
-    } catch (e: any) {
+    } catch (e: unknown) {
         console.error("Test connection error:", e);
-        const code = e?.code || '';
+        const err = e as { code?: string; message?: string };
+        const code = err?.code || '';
         if (code.includes('permission-denied')) {
             error = 'PERMISSION_DENIED';
         } else if (code.includes('not-found') || code.includes('unavailable')) {
             error = 'FIRESTORE_NOT_CREATED';
         } else {
-            error = e?.message || 'UNKNOWN_ERROR';
+            error = err?.message || 'UNKNOWN_ERROR';
         }
     }
 

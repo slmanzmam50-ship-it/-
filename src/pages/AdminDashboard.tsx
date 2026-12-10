@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useNavigate, useOutletContext } from 'react-router-dom';
 import { collection, getCountFromServer } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { 
@@ -20,9 +20,23 @@ import {
     addServiceRequest,
     clearServiceRequestRatings,
     deleteServiceRequestsByIds,
-    addBranchToOperatingCompany
+    addBranchToOperatingCompany,
+    subscribeToOperatingCompanies,
+    fetchOldServiceRequests,
+    fetchRatedServiceRequests
 } from '../services/storage';
-import type { Branch, Category, CompanyAccount, ServiceRequest } from '../types';
+import { escapeHtml, getServiceRequestStatusInfo } from '../utils/operationsMath';
+import { formatWorkingHoursLabel } from '../utils/workingHours';
+import { resolveBranchCity } from '../utils/saudiCities';
+import {
+    canAccessAdminTab,
+    canWriteCompanyPrices,
+    getFirstAllowedTab,
+    type ResolvedStaffSession,
+} from '../utils/staffPermissions';
+import { useBackTrap } from '../hooks/useBackTrap';
+import { useRequestStatusAlerts } from '../hooks/useRequestStatusAlerts';
+import type { AdminTabId, Branch, Category, CompanyAccount, OperatingCompany, ServiceRequest } from '../types';
 import BranchForm from '../components/BranchForm';
 import OperatingCompaniesView from '../components/OperatingCompaniesView';
 import WorkersView from '../components/WorkersView';
@@ -32,13 +46,96 @@ import ExportPreviewModal from '../components/ExportPreviewModal';
 import type { ColumnDef } from '../components/ExportPreviewModal';
 import SafeView from '../components/SafeView';
 import BusSafeView from '../components/BusSafeView';
-import { Plus, Edit2, Trash2, Loader2, Search, Check, X as CloseIcon, AlertCircle, FileDown, Layers, Database, Image as ImageIcon, FileText, Car, Wrench, MapPin, Globe, Flame, Settings, PlusCircle, ChevronDown, Building2, Users, Wallet, Bus } from 'lucide-react';
+import BranchPerformanceAnalytics from '../components/BranchPerformanceAnalytics';
+import CompanyPricesView from '../components/CompanyPricesView';
+import StaffAccountsView from '../components/StaffAccountsView';
+import { Plus, Edit2, Trash2, Loader2, Search, Check, X as CloseIcon, AlertCircle, FileDown, Layers, Database, Image as ImageIcon, FileText, Car, Wrench, MapPin, Globe, Flame, Settings, PlusCircle, ChevronDown, ChevronUp, Building2, Users, Wallet, Bus, BarChart2, Bell, BellOff, Tag, LayoutGrid, PanelRightClose, PanelRightOpen, Copy, ExternalLink, ShieldCheck, List, Sliders } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { utils, writeFile } from 'xlsx';
+import firestoreRulesRaw from '../../firestore.rules?raw';
+
+interface AdminNavItem {
+    id: AdminTabId;
+    label: string;
+    shortLabel?: string;
+    icon: React.ComponentType<{ size?: number; color?: string }>;
+    accent?: 'gradient' | 'orange';
+}
+
+interface AdminNavGroup {
+    title: string;
+    items: AdminNavItem[];
+}
+
+const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
+    {
+        title: 'العمليات والذكاء',
+        items: [
+            { id: 'requests', label: 'سجل الطلبات', shortLabel: 'الطلبات', icon: FileText },
+            { id: 'company_prices', label: 'أسعار الشركات AI', shortLabel: 'أسعار AI', icon: Tag, accent: 'gradient' },
+            { id: 'analytics', label: 'مؤشرات الذروة والأداء', shortLabel: 'المؤشرات', icon: BarChart2 },
+        ],
+    },
+    {
+        title: 'المالية والصناديق',
+        items: [
+            { id: 'safes', label: 'صناديق الفروع', shortLabel: 'الصناديق', icon: Wallet },
+            { id: 'bus_safes', label: 'صندوق الباص', shortLabel: 'الباص', icon: Bus, accent: 'orange' },
+            { id: 'expenses', label: 'سجل الخرج', shortLabel: 'الخرج', icon: AlertCircle },
+            { id: 'debts', label: 'ديون العمال', shortLabel: 'الديون', icon: Database },
+        ],
+    },
+    {
+        title: 'الإدارة والشركات',
+        items: [
+            { id: 'branches', label: 'الفروع', shortLabel: 'الفروع', icon: MapPin },
+            { id: 'companies', label: 'الشركات (طلبات)', shortLabel: 'الشركات', icon: Building2 },
+            { id: 'companies-op', label: 'الشركات التشغيلية', shortLabel: 'التشغيلية', icon: Building2 },
+            { id: 'categories', label: 'الأقسام', shortLabel: 'الأقسام', icon: Layers },
+            { id: 'workers', label: 'العمال', shortLabel: 'العمال', icon: Users },
+        ],
+    },
+    {
+        title: 'النظام',
+        items: [
+            { id: 'staff', label: 'الموظفون والصلاحيات', shortLabel: 'الصلاحيات', icon: ShieldCheck, accent: 'gradient' },
+            { id: 'settings', label: 'الإعدادات', shortLabel: 'الإعدادات', icon: Settings },
+        ],
+    },
+];
+
+const MOBILE_BOTTOM_TAB_IDS: AdminTabId[] = ['branches', 'companies-op', 'company_prices', 'requests'];
 
 
 const AdminDashboard: React.FC = () => {
     const navigate = useNavigate();
+    const outletStaffSession = useOutletContext<ResolvedStaffSession | undefined>();
+    const staffSession: ResolvedStaffSession = useMemo(
+        () =>
+            outletStaffSession || {
+                isAdminAuth: true,
+                isSuperAdmin: true,
+                isStaff: false,
+                staffId: null,
+                permissions: ['*'],
+            },
+        [outletStaffSession]
+    );
+
+    const visibleNavGroups = useMemo(
+        () =>
+            ADMIN_NAV_GROUPS.map((group) => ({
+                ...group,
+                items: group.items.filter((item) => canAccessAdminTab(staffSession, item.id)),
+            })).filter((group) => group.items.length > 0),
+        [staffSession]
+    );
+
+    const allowedNavItems = useMemo(() => visibleNavGroups.flatMap((g) => g.items), [visibleNavGroups]);
+    const defaultTab = useMemo(
+        () => getFirstAllowedTab(staffSession, ['branches', ...allowedNavItems.map((i) => i.id)]),
+        [staffSession, allowedNavItems]
+    );
+
     const [branches, setBranches] = useState<Branch[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
@@ -48,7 +145,32 @@ const AdminDashboard: React.FC = () => {
     const [categories, setCategories] = useState<Category[]>([]);
     const [newCategoryName, setNewCategoryName] = useState('');
     const [isAddingCategory, setIsAddingCategory] = useState(false);
-    const [activeTab, setActiveTab] = useState<'branches' | 'companies-op' | 'categories' | 'companies' | 'requests' | 'settings' | 'workers' | 'expenses' | 'debts' | 'safes' | 'bus_safes'>('branches');
+    const [activeTab, setActiveTab] = useState<AdminTabId>(() => defaultTab);
+    const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('admin_sidebar_collapsed') === 'true');
+    const [adminViewMode, setAdminViewMode] = useState<'table' | 'cards'>(() => {
+        const saved = localStorage.getItem('admin_list_view_mode');
+        if (saved === 'table' || saved === 'cards') return saved;
+        return typeof window !== 'undefined' && window.innerWidth <= 768 ? 'cards' : 'table';
+    });
+    const [groupBranchesByCity, setGroupBranchesByCity] = useState(() => localStorage.getItem('admin_group_branches_by_city') === 'true');
+    const [collapsedCities, setCollapsedCities] = useState<Record<string, boolean>>({});
+    const [customBottomTabIds, setCustomBottomTabIds] = useState<AdminTabId[]>(() => {
+        try {
+            const raw = localStorage.getItem('admin_bottom_tabs_v1');
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed) && parsed.length > 0) return parsed as AdminTabId[];
+            }
+        } catch {
+            // ignore storage errors
+        }
+        return MOBILE_BOTTOM_TAB_IDS;
+    });
+    const [isCustomizingBottomBar, setIsCustomizingBottomBar] = useState(false);
+    const [isQuickSearchOpen, setIsQuickSearchOpen] = useState(false);
+    const [quickSearchQuery, setQuickSearchQuery] = useState('');
+    const [operatingCompanies, setOperatingCompanies] = useState<OperatingCompany[]>([]);
+    const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
     const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
     const [categoryEditName, setCategoryEditName] = useState('');
     const [newCategoryImageUrl, setNewCategoryImageUrl] = useState('');
@@ -65,6 +187,8 @@ const AdminDashboard: React.FC = () => {
     const [isExportBranchesModalOpen, setIsExportBranchesModalOpen] = useState(false);
     const [isExportRequestsModalOpen, setIsExportRequestsModalOpen] = useState(false);
     const [opsCount, setOpsCount] = useState<number | null>(null);
+    const [oldRequestsCount, setOldRequestsCount] = useState<number>(0);
+    const [showRulesPreview, setShowRulesPreview] = useState(false);
 
     // New corporate/request states
     const [companies, setCompanies] = useState<CompanyAccount[]>([]);
@@ -80,6 +204,7 @@ const AdminDashboard: React.FC = () => {
         const [targetOperatingCompanyId, setTargetOperatingCompanyId] = useState<string | undefined>(undefined);
 
     const [requests, setRequests] = useState<ServiceRequest[]>([]);
+    const { alertsEnabled, permissionState, toggleBrowserAlerts } = useRequestStatusAlerts(requests, 'admin');
     const [requestSearch, setRequestSearch] = useState('');
     const [requestStatusFilter, setRequestStatusFilter] = useState<'all' | 'active' | 'completed'>('all');
 
@@ -101,25 +226,29 @@ const AdminDashboard: React.FC = () => {
     };
 
     useEffect(() => {
-        const checkLang = setInterval(() => {
+        const handleLangChange = () => {
             const currentLang = (localStorage.getItem('lang') as 'ar' | 'en') || 'ar';
-            if (currentLang !== lang) setLang(currentLang);
-        }, 500);
-        return () => clearInterval(checkLang);
-    }, [lang]);
+            setLang(currentLang);
+        };
+        window.addEventListener('langChange', handleLangChange);
+        return () => window.removeEventListener('langChange', handleLangChange);
+    }, []);
 
     useEffect(() => {
         if (activeTab === 'settings') {
-            const fetchOpsCount = async () => {
+            const fetchSettingsStats = async () => {
                 try {
                     const coll = collection(db, 'worker_operations');
                     const snapshot = await getCountFromServer(coll);
                     setOpsCount(snapshot.data().count);
+                    const sixMonthsAgo = Date.now() - (6 * 30 * 24 * 60 * 60 * 1000);
+                    const oldReqs = await fetchOldServiceRequests(sixMonthsAgo);
+                    setOldRequestsCount(oldReqs.length);
                 } catch (e) {
-                    console.error('Error fetching ops count', e);
+                    console.error('Error fetching settings stats', e);
                 }
             };
-            fetchOpsCount();
+            fetchSettingsStats();
         }
     }, [activeTab]);
 
@@ -132,88 +261,75 @@ const AdminDashboard: React.FC = () => {
         const unsubCats = subscribeToCategories(setCategories);
         const unsubCompanies = subscribeToCompanies(setCompanies);
         const unsubRequests = subscribeToServiceRequests(setRequests);
+        const unsubOpCompanies = subscribeToOperatingCompanies(setOperatingCompanies);
         return () => {
              unsubBranches();
              unsubCats();
              unsubCompanies();
              unsubRequests();
+             unsubOpCompanies();
         };
     }, []);
 
-    const stateRef = React.useRef({ activeTab, isFormOpen, isAddingCategory, editingCategoryId, isAddingCompany, managingHiddenBranchCompany, isAdminCreatingRequest });
-    stateRef.current = { activeTab, isFormOpen, isAddingCategory, editingCategoryId, isAddingCompany, managingHiddenBranchCompany, isAdminCreatingRequest };
-
-    const depth = (activeTab !== 'branches' ? 1 : 0) + 
-                  ((isFormOpen || isAddingCategory || editingCategoryId !== null || isAddingCompany || managingHiddenBranchCompany !== null || isAdminCreatingRequest) ? 1 : 0);
-    const prevDepth = React.useRef(0);
-    const isHardwareBack = React.useRef(false);
-    const ignoreNextPop = React.useRef(false);
-
     useEffect(() => {
-        if (depth > prevDepth.current) {
-            window.history.pushState({ trap: depth }, '');
-        } else if (depth < prevDepth.current) {
-            if (isHardwareBack.current) {
-                isHardwareBack.current = false;
-            } else {
-                if (window.history.state?.trap) {
-                    ignoreNextPop.current = true;
-                    window.history.go(depth - prevDepth.current);
-                }
-            }
-        }
-        prevDepth.current = depth;
-    }, [depth]);
-
-    useEffect(() => {
-        const handlePopState = () => {
-            if (ignoreNextPop.current) {
-                ignoreNextPop.current = false;
-                return;
-            }
-            isHardwareBack.current = true;
-            const s = stateRef.current;
-            if (s.isFormOpen || s.isAddingCategory || s.editingCategoryId !== null || s.isAddingCompany || s.managingHiddenBranchCompany !== null || s.isAdminCreatingRequest) {
-                setIsFormOpen(false);
-                setIsAddingCategory(false);
-                setEditingCategoryId(null);
-                setIsAddingCompany(false);
-                setManagingHiddenBranchCompany(null);
-                setIsAdminCreatingRequest(false);
-            } else if (s.activeTab !== 'branches') {
-                setActiveTab('branches');
+        const onOpenQuickSearch = () => {
+            setQuickSearchQuery('');
+            setIsQuickSearchOpen(true);
+        };
+        const onKeyDown = (e: KeyboardEvent) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+                e.preventDefault();
+                setQuickSearchQuery('');
+                setIsQuickSearchOpen((v) => !v);
+            } else if (e.key === 'Escape' && isQuickSearchOpen) {
+                setIsQuickSearchOpen(false);
             }
         };
+        window.addEventListener('open-admin-quick-search', onOpenQuickSearch);
+        window.addEventListener('keydown', onKeyDown);
+        return () => {
+            window.removeEventListener('open-admin-quick-search', onOpenQuickSearch);
+            window.removeEventListener('keydown', onKeyDown);
+        };
+    }, [isQuickSearchOpen]);
 
-        window.addEventListener('popstate', handlePopState);
-        return () => window.removeEventListener('popstate', handlePopState);
-    }, []);
-
-    const extractCity = (address: string): string => {
-        if (!address) return "أخرى";
-        const cities = [
-            "الدمام", "الخبر", "الظهران", "القطيف", "الجبيل", "الأحساء", "الاحساء", "الهفوف", 
-            "المبرز", "بقيق", "الخفجي", "رأس تنورة", "النعيرية", "حفر الباطن", "الرياض", 
-            "جدة", "مكة", "المدينة", "جازان", "جيزان", "نجران", "أبها", "ابها", "خميس مشيط", 
-            "تبوك", "عرعر", "حائل", "بريدة", "عنيزة", "الطائف", "ينبع", "الخرج"
-        ];
-        for (const city of cities) {
-            if (address.includes(city)) return city;
+    useEffect(() => {
+        if (!canAccessAdminTab(staffSession, activeTab)) {
+            setActiveTab(defaultTab);
         }
-        const parts = address.split(/[,,,-]/);
-        if (parts.length > 1) {
-            const possibleCity = parts[parts.length - 2]?.replace(/\d+/, '').trim();
-            if (possibleCity && possibleCity.length > 2 && possibleCity.length < 15) return possibleCity;
-        }
-        return "أخرى";
-    };
+    }, [staffSession, activeTab, defaultTab]);
 
-    const uniqueCities = Array.from(new Set(branches.map(b => b.city || extractCity(b.address)))).sort((a, b) => a.localeCompare(b, 'ar'));
+    const stateRef = React.useRef({ activeTab, defaultTab, isFormOpen, isAddingCategory, editingCategoryId, isAddingCompany, managingHiddenBranchCompany, isAdminCreatingRequest, isMobileMenuOpen, isQuickSearchOpen });
+    stateRef.current = { activeTab, defaultTab, isFormOpen, isAddingCategory, editingCategoryId, isAddingCompany, managingHiddenBranchCompany, isAdminCreatingRequest, isMobileMenuOpen, isQuickSearchOpen };
+
+    const depth = (activeTab !== defaultTab ? 1 : 0) + 
+                  ((isFormOpen || isAddingCategory || editingCategoryId !== null || isAddingCompany || managingHiddenBranchCompany !== null || isAdminCreatingRequest || isMobileMenuOpen || isQuickSearchOpen) ? 1 : 0);
+
+    useBackTrap(depth, () => {
+        const s = stateRef.current;
+        if (s.isQuickSearchOpen) {
+            setIsQuickSearchOpen(false);
+        } else if (s.isMobileMenuOpen) {
+            setIsMobileMenuOpen(false);
+            setIsCustomizingBottomBar(false);
+        } else if (s.isFormOpen || s.isAddingCategory || s.editingCategoryId !== null || s.isAddingCompany || s.managingHiddenBranchCompany !== null || s.isAdminCreatingRequest) {
+            setIsFormOpen(false);
+            setIsAddingCategory(false);
+            setEditingCategoryId(null);
+            setIsAddingCompany(false);
+            setManagingHiddenBranchCompany(null);
+            setIsAdminCreatingRequest(false);
+        } else if (s.activeTab !== s.defaultTab) {
+            setActiveTab(s.defaultTab);
+        }
+    });
+
+    const uniqueCities = Array.from(new Set(branches.map(b => resolveBranchCity(b)))).sort((a, b) => a.localeCompare(b, 'ar'));
 
     const filteredBranches = branches.filter(b => {
         const matchesSearch = b.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
                               b.address.toLowerCase().includes(searchTerm.toLowerCase());
-        const branchCity = b.city || extractCity(b.address);
+        const branchCity = resolveBranchCity(b);
         const matchesCity = filterCity === 'all' || branchCity === filterCity;
         return matchesSearch && matchesCity;
     });
@@ -247,7 +363,7 @@ const AdminDashboard: React.FC = () => {
             }
             setIsFormOpen(false);
             setEditingBranch(undefined);
-        } catch (error: any) {
+        } catch {
             toast.error('فشل في حفظ البيانات');
         }
     };
@@ -257,7 +373,7 @@ const AdminDashboard: React.FC = () => {
             try {
                 await deleteBranch(id);
                 toast.success(lang === 'ar' ? 'تم حذف الفرع بنجاح' : 'Branch deleted successfully');
-            } catch (error: any) {
+            } catch {
                 toast.error('حدث خطأ أثناء الحذف');
             }
         }
@@ -279,7 +395,7 @@ const AdminDashboard: React.FC = () => {
             setNewCategoryImageUrl('');
             setNewCategoryFile(null);
             toast.success('تم إضافة القسم بنجاح');
-        } catch (error: any) {
+        } catch {
             toast.error('حدث خطأ أثناء إضافة القسم', { id: 'catUpload' });
         } finally {
             setIsAddingCategory(false);
@@ -301,7 +417,7 @@ const AdminDashboard: React.FC = () => {
             setEditingCategoryId(null);
             setCategoryEditFile(null);
             toast.success('تم التحديث');
-        } catch (error: any) {
+        } catch {
             toast.error('فشل التحديث', { id: 'catUpload' });
         }
     };
@@ -320,7 +436,7 @@ const AdminDashboard: React.FC = () => {
     ];
 
     const branchesPreviewData = filteredBranches.map(b => ({
-        city: extractCity(b.address),
+        city: resolveBranchCity(b),
         name: b.name,
         address: b.address,
         phone: b.phone || "",
@@ -335,16 +451,17 @@ const AdminDashboard: React.FC = () => {
         return a.name.localeCompare(b.name, 'ar', { numeric: true });
     });
 
-    const handleConfirmExportBranches = (orderedVisibleColumns: ColumnDef[]) => {
+    const handleConfirmExportBranches = async (orderedVisibleColumns: ColumnDef[]) => {
         const headers = orderedVisibleColumns.map(c => c.label);
-        const rows = branchesPreviewData.map(r => orderedVisibleColumns.map(c => (r as any)[c.id]));
-        
+        const rows = branchesPreviewData.map(r => orderedVisibleColumns.map(c => r[c.id as keyof typeof r]));
+
+        const { utils, writeFile } = await import('xlsx');
         const worksheet = utils.aoa_to_sheet([headers, ...rows]);
         worksheet['!dir'] = 'rtl';
-        
+
         const workbook = utils.book_new();
         utils.book_append_sheet(workbook, worksheet, "الفروع");
-        
+
         writeFile(workbook, `branches_${new Date().toISOString().split('T')[0]}.xlsx`);
         toast.success(lang === 'ar' ? 'تم تصدير الإكسل بنجاح' : 'Excel exported successfully');
     };
@@ -360,7 +477,7 @@ const AdminDashboard: React.FC = () => {
             try {
                 await deleteCategory(id);
                 toast.success(lang === 'ar' ? 'تم حذف التصنيف بنجاح' : 'Category deleted successfully');
-            } catch (error: any) {
+            } catch {
                 toast.error('فشل الحذف');
             }
         }
@@ -463,10 +580,11 @@ const AdminDashboard: React.FC = () => {
         status: r.status === 'active' ? 'نشط' : (r.status === 'completed' ? 'مكتمل' : (r.status === 'transferred' ? 'محول' : (r.status === 'partial' ? 'إنجاز جزئي' : 'مرفوض')))
     }));
 
-    const handleConfirmExportRequests = (orderedVisibleColumns: ColumnDef[]) => {
+    const handleConfirmExportRequests = async (orderedVisibleColumns: ColumnDef[]) => {
         const headers = orderedVisibleColumns.map(c => c.label);
-        const rows = requestsPreviewData.map(r => orderedVisibleColumns.map(c => (r as any)[c.id]));
-        
+        const rows = requestsPreviewData.map(r => orderedVisibleColumns.map(c => r[c.id as keyof typeof r]));
+
+        const { utils, writeFile } = await import('xlsx');
         const worksheet = utils.aoa_to_sheet([headers, ...rows]);
         worksheet['!dir'] = 'rtl';
         const workbook = utils.book_new();
@@ -533,8 +651,8 @@ const AdminDashboard: React.FC = () => {
         }
     };
 
-    const handleExportRatingsDoc = () => {
-        const ratedReqs = requests.filter(r => r.rating);
+    const handleExportRatingsDoc = async () => {
+        const ratedReqs = await fetchRatedServiceRequests();
         if (ratedReqs.length === 0) {
             toast.error("لا توجد تقييمات لتصديرها حالياً.");
             return;
@@ -572,12 +690,12 @@ const AdminDashboard: React.FC = () => {
         ratedReqs.forEach(r => {
             htmlContent += `
                 <tr>
-                    <td>${r.id}</td>
-                    <td>${r.companyName}</td>
-                    <td>${r.plateNumber}</td>
-                    <td>${r.branchName || '-'}</td>
+                    <td>${escapeHtml(r.id)}</td>
+                    <td>${escapeHtml(r.companyName)}</td>
+                    <td>${escapeHtml(r.plateNumber)}</td>
+                    <td>${escapeHtml(r.branchName || '-')}</td>
                     <td>${'★'.repeat(r.rating || 0)}${'☆'.repeat(5 - (r.rating || 0))}</td>
-                    <td>${r.ratingComment || '-'}</td>
+                    <td>${escapeHtml(r.ratingComment || '-')}</td>
                     <td>${r.ratedAt ? new Date(r.ratedAt).toLocaleDateString('ar-SA') : '-'}</td>
                 </tr>
             `;
@@ -598,6 +716,7 @@ const AdminDashboard: React.FC = () => {
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
+        URL.revokeObjectURL(url);
         setRatingsDownloaded(true);
         toast.success("✅ تم تصدير ملف الوورد بنجاح! تم تفعيل زر الحذف الآن.");
     };
@@ -607,7 +726,7 @@ const AdminDashboard: React.FC = () => {
             toast.error("⚠️ يرجى تنزيل ملف الوورد وحفظ نسخة احتياطية أولاً قبل تأكيد الحذف!");
             return;
         }
-        const ratedReqs = requests.filter(r => r.rating);
+        const ratedReqs = await fetchRatedServiceRequests();
         if (ratedReqs.length === 0) {
             toast.error("لا توجد تقييمات لحذفها.");
             return;
@@ -630,14 +749,12 @@ const AdminDashboard: React.FC = () => {
         }
     };
 
-    const getOldRequestsCount = () => {
-        const sixMonthsAgo = Date.now() - (6 * 30 * 24 * 60 * 60 * 1000);
-        return requests.filter(r => r.createdAt < sixMonthsAgo).length;
-    };
+    const getOldRequestsCount = () => oldRequestsCount;
 
-    const handleExportOldRequestsDoc = () => {
+    const handleExportOldRequestsDoc = async () => {
         const sixMonthsAgo = Date.now() - (6 * 30 * 24 * 60 * 60 * 1000);
-        const oldReqs = requests.filter(r => r.createdAt < sixMonthsAgo);
+        const oldReqs = await fetchOldServiceRequests(sixMonthsAgo);
+        setOldRequestsCount(oldReqs.length);
         
         if (oldReqs.length === 0) {
             toast.error("لا توجد طلبات قديمة (أكبر من 6 أشهر) لتصديرها.");
@@ -677,12 +794,12 @@ const AdminDashboard: React.FC = () => {
         oldReqs.forEach(r => {
             htmlContent += `
                 <tr>
-                    <td>${r.id}</td>
-                    <td>${r.companyName}</td>
-                    <td>${r.plateNumber}</td>
-                    <td>${r.serviceDescription}</td>
-                    <td>${r.branchName || '-'}</td>
-                    <td>${r.status === 'completed' ? 'منفذ' : r.status === 'rejected' ? 'مرفوض' : r.status}</td>
+                    <td>${escapeHtml(r.id)}</td>
+                    <td>${escapeHtml(r.companyName)}</td>
+                    <td>${escapeHtml(r.plateNumber)}</td>
+                    <td>${escapeHtml(r.serviceDescription)}</td>
+                    <td>${escapeHtml(r.branchName || '-')}</td>
+                    <td>${escapeHtml(r.status === 'completed' ? 'منفذ' : r.status === 'rejected' ? 'مرفوض' : r.status)}</td>
                     <td>${new Date(r.createdAt).toLocaleDateString('ar-SA')}</td>
                     <td>${r.completedAt ? new Date(r.completedAt).toLocaleDateString('ar-SA') : '-'}</td>
                 </tr>
@@ -704,6 +821,7 @@ const AdminDashboard: React.FC = () => {
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
+        URL.revokeObjectURL(url);
         setRequestsDownloaded(true);
         toast.success("✅ تم تصدير أرشيف الطلبات الدوري بنجاح! تم تفعيل زر الحذف الآن.");
     };
@@ -714,7 +832,7 @@ const AdminDashboard: React.FC = () => {
             return;
         }
         const sixMonthsAgo = Date.now() - (6 * 30 * 24 * 60 * 60 * 1000);
-        const oldReqs = requests.filter(r => r.createdAt < sixMonthsAgo);
+        const oldReqs = await fetchOldServiceRequests(sixMonthsAgo);
         
         if (oldReqs.length === 0) {
             toast.error("لا توجد طلبات قديمة لحذفها.");
@@ -728,6 +846,7 @@ const AdminDashboard: React.FC = () => {
         setIsClearingRequests(true);
         try {
             await deleteServiceRequestsByIds(oldReqs.map(r => r.id));
+            setOldRequestsCount(0);
             toast.success("✅ تم حذف جميع الطلبات التاريخية القديمة بنجاح من قاعدة البيانات!");
             setRequestsDownloaded(false);
         } catch (error) {
@@ -738,171 +857,279 @@ const AdminDashboard: React.FC = () => {
         }
     };
 
-    if (activeTab === 'companies-op') {
+    if (activeTab === 'companies-op' && canAccessAdminTab(staffSession, 'companies-op')) {
         return (
             <OperatingCompaniesView 
                 branches={branches}
-                onAddNewBranch={(companyId) => {
-                    setTargetOperatingCompanyId(companyId);
-                    setIsFormOpen(true);
-                }}
-                onBack={() => setActiveTab('branches')}
+                onAddNewBranch={
+                    canAccessAdminTab(staffSession, 'branches')
+                        ? (companyId) => {
+                              setTargetOperatingCompanyId(companyId);
+                              setIsFormOpen(true);
+                          }
+                        : undefined
+                }
+                onBack={() => setActiveTab(defaultTab)}
             />
         );
     }
 
+    const activeNavItem = allowedNavItems.find((item) => item.id === activeTab) || allowedNavItems[0] || { id: defaultTab, label: 'لوحة التحكم', icon: Building2 };
+    const visibleBottomTabs = customBottomTabIds.filter((tabId) => canAccessAdminTab(staffSession, tabId)).slice(0, 4);
+    const showMobileBottomNav = allowedNavItems.length > 1;
+    const hasOverflowTabs = allowedNavItems.some((item) => !visibleBottomTabs.includes(item.id));
+    const canManageRequests = canAccessAdminTab(staffSession, 'requests');
+    const activePendingRequestsCount = requests.filter(
+        (r) => r.status === 'active' || r.status === 'transferred' || r.status === 'partial'
+    ).length;
+
+    const handleSelectTab = (tabId: AdminTabId) => {
+        if (!canAccessAdminTab(staffSession, tabId)) return;
+        setActiveTab(tabId);
+        setIsMobileMenuOpen(false);
+        setIsCustomizingBottomBar(false);
+    };
+
+    const handleChangeViewMode = (mode: 'table' | 'cards') => {
+        setAdminViewMode(mode);
+        localStorage.setItem('admin_list_view_mode', mode);
+    };
+
+    const handleToggleGroupByCity = () => {
+        setGroupBranchesByCity((prev) => {
+            const next = !prev;
+            localStorage.setItem('admin_group_branches_by_city', String(next));
+            return next;
+        });
+    };
+
+    const toggleBottomPinnedTab = (tabId: AdminTabId) => {
+        setCustomBottomTabIds((prev) => {
+            const exists = prev.includes(tabId);
+            let next: AdminTabId[];
+            if (exists) {
+                if (prev.length <= 2) {
+                    toast.error('يجب الإبقاء على زرّين على الأقل في الشريط السفلي');
+                    return prev;
+                }
+                next = prev.filter((id) => id !== tabId);
+            } else {
+                if (prev.length >= 4) {
+                    next = [...prev.slice(1), tabId];
+                } else {
+                    next = [...prev, tabId];
+                }
+            }
+            localStorage.setItem('admin_bottom_tabs_v1', JSON.stringify(next));
+            return next;
+        });
+    };
+
+    const toggleSidebarCollapsed = () => {
+        setSidebarCollapsed((prev) => {
+            const next = !prev;
+            localStorage.setItem('admin_sidebar_collapsed', String(next));
+            return next;
+        });
+    };
+
     return (
         <div className="admin-layout" style={{ display: 'flex', height: '100vh', width: '100vw', overflow: 'hidden', background: 'var(--bg-color)', direction: 'rtl' }}>
-            {/* Sidebar */}
-            <div style={{
-                width: '280px',
-                background: 'var(--surface-color)',
-                borderLeft: '1px solid var(--border-color)',
-                display: 'flex',
-                flexDirection: 'column',
-                padding: '24px 16px',
-                flexShrink: 0,
-                zIndex: 50,
-                boxShadow: '-4px 0 20px rgba(0,0,0,0.05)'
-            }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '40px', padding: '0 8px' }}>
-                    <div style={{ background: 'var(--primary-color)', color: 'white', padding: '8px', borderRadius: '12px' }}>
-                        <Building2 size={24} />
+            {/* Desktop Grouped & Collapsible Sidebar */}
+            <aside className={`admin-sidebar ${sidebarCollapsed ? 'collapsed' : ''}`}>
+                <div className="admin-sidebar-brand">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                        <div style={{ background: 'var(--grad-primary)', color: 'white', padding: '8px', borderRadius: '11px', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                            <Building2 size={20} />
+                        </div>
+                        {!sidebarCollapsed && (
+                            <div style={{ minWidth: 0 }}>
+                                <h2 style={{ fontSize: '1.05rem', fontWeight: 900, margin: 0, color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>سلمان الخالدي</h2>
+                                <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                                    {staffSession.isStaff && !staffSession.isSuperAdmin ? 'صلاحيات موظف' : 'لوحة الإدارة'}
+                                </div>
+                            </div>
+                        )}
                     </div>
-                    <div>
-                        <h2 style={{ fontSize: '1.2rem', fontWeight: 900, margin: 0, color: 'var(--text-primary)' }}>سلمان الخالدي</h2>
-                        <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>لوحة التحكم</div>
-                    </div>
+                    <button
+                        type="button"
+                        onClick={toggleSidebarCollapsed}
+                        className="admin-collapse-btn"
+                        title={sidebarCollapsed ? 'توسيع القائمة' : 'تصغير القائمة'}
+                        aria-label={sidebarCollapsed ? 'توسيع القائمة' : 'تصغير القائمة'}
+                    >
+                        {sidebarCollapsed ? <PanelRightOpen size={17} /> : <PanelRightClose size={17} />}
+                    </button>
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1 }}>
-                    <button 
-                        onClick={() => setActiveTab('branches')} 
-                        style={{ background: activeTab === 'branches' ? 'var(--primary-color)' : 'transparent', color: activeTab === 'branches' ? 'white' : 'var(--text-secondary)', padding: '14px 16px', borderRadius: '12px', border: 'none', display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer', fontWeight: 700, transition: 'all 0.2s', textAlign: 'right' }}
-                    >
-                        <MapPin size={20} /> الفروع
-                    </button>
-                    <button 
-                        onClick={() => setActiveTab('companies-op')} 
-                        style={{ background: (activeTab as string) === 'companies-op' ? 'var(--primary-color)' : 'transparent', color: (activeTab as string) === 'companies-op' ? 'white' : 'var(--text-secondary)', padding: '14px 16px', borderRadius: '12px', border: 'none', display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer', fontWeight: 700, transition: 'all 0.2s', textAlign: 'right' }}
-                    >
-                        <Building2 size={20} /> الشركات التشغيلية
-                    </button>
-                    <button 
-                        onClick={() => setActiveTab('categories')} 
-                        style={{ background: activeTab === 'categories' ? 'var(--primary-color)' : 'transparent', color: activeTab === 'categories' ? 'white' : 'var(--text-secondary)', padding: '14px 16px', borderRadius: '12px', border: 'none', display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer', fontWeight: 700, transition: 'all 0.2s', textAlign: 'right' }}
-                    >
-                        <Layers size={20} /> الأقسام
-                    </button>
-                    <button 
-                        onClick={() => setActiveTab('companies')} 
-                        style={{ background: activeTab === 'companies' ? 'var(--primary-color)' : 'transparent', color: activeTab === 'companies' ? 'white' : 'var(--text-secondary)', padding: '14px 16px', borderRadius: '12px', border: 'none', display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer', fontWeight: 700, transition: 'all 0.2s', textAlign: 'right' }}
-                    >
-                        <Building2 size={20} /> الشركات (طلبات)
-                    </button>
-                    <button 
-                        onClick={() => setActiveTab('workers')} 
-                        style={{ background: activeTab === 'workers' ? 'var(--primary-color)' : 'transparent', color: activeTab === 'workers' ? 'white' : 'var(--text-secondary)', padding: '14px 16px', borderRadius: '12px', border: 'none', display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer', fontWeight: 700, transition: 'all 0.2s', textAlign: 'right' }}
-                    >
-                        <Users size={20} /> العمال
-                    </button>
-                    <button 
-                        onClick={() => setActiveTab('expenses')} 
-                        style={{ background: activeTab === 'expenses' ? 'var(--primary-color)' : 'transparent', color: activeTab === 'expenses' ? 'white' : 'var(--text-secondary)', padding: '14px 16px', borderRadius: '12px', border: 'none', display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer', fontWeight: 700, transition: 'all 0.2s', textAlign: 'right' }}
-                    >
-                        <AlertCircle size={20} /> سجل الخرج
-                    </button>
-                    <button 
-                        onClick={() => setActiveTab('debts')} 
-                        style={{ background: activeTab === 'debts' ? 'var(--primary-color)' : 'transparent', color: activeTab === 'debts' ? 'white' : 'var(--text-secondary)', padding: '14px 16px', borderRadius: '12px', border: 'none', display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer', fontWeight: 700, transition: 'all 0.2s', textAlign: 'right' }}
-                    >
-                        <Database size={20} /> ديون العمال
-                    </button>
-                    <button 
-                        onClick={() => setActiveTab('safes')} 
-                        style={{ background: activeTab === 'safes' ? 'var(--primary-color)' : 'transparent', color: activeTab === 'safes' ? 'white' : 'var(--text-secondary)', padding: '14px 16px', borderRadius: '12px', border: 'none', display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer', fontWeight: 700, transition: 'all 0.2s', textAlign: 'right' }}
-                    >
-                        <Wallet size={20} /> صناديق الفروع
-                    </button>
-                    <button 
-                        onClick={() => setActiveTab('bus_safes')} 
-                        style={{ background: activeTab === 'bus_safes' ? 'var(--accent-orange)' : 'transparent', color: activeTab === 'bus_safes' ? 'white' : 'var(--text-secondary)', padding: '14px 16px', borderRadius: '12px', border: 'none', display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer', fontWeight: 700, transition: 'all 0.2s', textAlign: 'right' }}
-                    >
-                        <Bus size={20} /> صندوق الباص
-                    </button>
-                    <button 
-                        onClick={() => setActiveTab('requests')} 
-                        style={{ background: activeTab === 'requests' ? 'var(--primary-color)' : 'transparent', color: activeTab === 'requests' ? 'white' : 'var(--text-secondary)', padding: '14px 16px', borderRadius: '12px', border: 'none', display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer', fontWeight: 700, transition: 'all 0.2s', textAlign: 'right' }}
-                    >
-                        <FileText size={20} /> سجل الطلبات
-                    </button>
-                    
-                    <div style={{ marginTop: 'auto' }}>
-                        <button 
-                            onClick={() => setActiveTab('settings')} 
-                            style={{ width: '100%', background: activeTab === 'settings' ? 'var(--primary-color)' : 'transparent', color: activeTab === 'settings' ? 'white' : 'var(--text-secondary)', padding: '14px 16px', borderRadius: '12px', border: 'none', display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer', fontWeight: 700, transition: 'all 0.2s', textAlign: 'right' }}
-                        >
-                            <Settings size={20} /> الإعدادات
-                        </button>
-                    </div>
-                </div>
-            </div>
+                <nav className="custom-scrollbar admin-sidebar-nav">
+                    {visibleNavGroups.map((group) => (
+                        <div key={group.title} className="admin-nav-group">
+                            {!sidebarCollapsed && <div className="admin-nav-group-title">{group.title}</div>}
+                            {group.items.map((item) => {
+                                const IconComp = item.icon;
+                                const isActive = activeTab === item.id;
+                                const activeBg =
+                                    item.accent === 'gradient'
+                                        ? 'linear-gradient(135deg, #7c3aed 0%, #2563eb 100%)'
+                                        : item.accent === 'orange'
+                                            ? 'var(--accent-orange)'
+                                            : 'var(--primary-color)';
+                                return (
+                                    <button
+                                        key={item.id}
+                                        type="button"
+                                        onClick={() => handleSelectTab(item.id)}
+                                        title={sidebarCollapsed ? item.label : undefined}
+                                        className={`admin-nav-btn ${isActive ? 'active' : ''}`}
+                                        style={{
+                                            background: isActive ? activeBg : 'transparent',
+                                            color: isActive ? '#ffffff' : 'var(--text-secondary)',
+                                            justifyContent: sidebarCollapsed ? 'center' : 'flex-start',
+                                        }}
+                                    >
+                                        <IconComp size={19} />
+                                        {!sidebarCollapsed && <span style={{ flex: 1 }}>{item.label}</span>}
+                                        {!sidebarCollapsed && item.id === 'requests' && activePendingRequestsCount > 0 && (
+                                            <span
+                                                style={{
+                                                    fontSize: '11px',
+                                                    fontWeight: 800,
+                                                    padding: '1px 7px',
+                                                    borderRadius: '999px',
+                                                    background: isActive ? 'rgba(255,255,255,0.22)' : 'rgba(59, 130, 246, 0.14)',
+                                                    color: isActive ? '#ffffff' : 'var(--primary-color)',
+                                                }}
+                                            >
+                                                {activePendingRequestsCount}
+                                            </span>
+                                        )}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    ))}
+                </nav>
+            </aside>
 
             {/* Main Content Area */}
-            <div style={{ flex: 1, height: '100%', overflowY: 'auto', padding: '32px', display: 'flex', flexDirection: 'column' }} className="custom-scrollbar admin-main-content">
-                
-                
-                
+            <div style={{ flex: 1, height: '100%', overflowY: 'auto', padding: '24px 28px', display: 'flex', flexDirection: 'column' }} className="custom-scrollbar admin-main-content">
                 <div style={{ display: 'block' }}>
 
-                <button 
-                    onClick={() => setIsAdminCreatingRequest(true)}
-                    style={{ 
-                        width: '100%',
-                        background: 'linear-gradient(135deg, var(--primary-color) 0%, var(--primary-hover) 100%)', 
-                        color: 'white', 
-                        padding: '16px', 
-                        borderRadius: '16px', 
-                        border: 'none', 
-                        fontWeight: 800, 
-                        fontSize: '18px',
-                        cursor: 'pointer', 
-                        display: 'flex', 
-                        alignItems: 'center', 
-                        justifyContent: 'center',
-                        gap: '12px',
-                        marginBottom: '1.5rem',
-                        boxShadow: '0 8px 24px rgba(59, 130, 246, 0.3)'
-                    }}
-                    className="hover-scale tap-effect"
-                >
-                    <PlusCircle size={24} />
-                    <span>إنشاء طلب جديد لأي شركة</span>
-                </button>
+                {/* Unified Slim Top Bar (Mobile + Desktop) */}
+                <div className="admin-topbar">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                        <div className="admin-mobile-brand-dot">
+                            <Building2 size={17} />
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 700 }} className="mobile-only-inline">
+                                {staffSession.isStaff && !staffSession.isSuperAdmin ? 'سلمان الخالدي • صلاحيات موظف' : 'سلمان الخالدي • لوحة الإدارة'}
+                            </div>
+                            <div style={{ fontSize: '15.5px', fontWeight: 900, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {activeNavItem.label}
+                            </div>
+                        </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0 }}>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setQuickSearchQuery('');
+                                setIsQuickSearchOpen(true);
+                            }}
+                            style={{
+                                background: 'var(--bg-color)',
+                                border: '1px solid var(--border-color)',
+                                color: 'var(--text-secondary)',
+                                borderRadius: '11px',
+                                padding: '8px 11px',
+                                fontSize: '12.5px',
+                                fontWeight: 700,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                cursor: 'pointer',
+                            }}
+                            title="بحث سريع في الفروع، الشركات، الطلبات والأقسام (Ctrl+K)"
+                        >
+                            <Search size={15} color="var(--primary-color)" />
+                            <span className="mobile-hide">بحث سريع</span>
+                            <kbd className="mobile-hide" style={{ fontSize: '10px', padding: '1px 5px', borderRadius: '5px', background: 'var(--surface-color)', border: '1px solid var(--border-color)', color: 'var(--text-secondary)' }}>Ctrl+K</kbd>
+                        </button>
+
+                        {canManageRequests && (
+                            <>
+                                <button
+                                    type="button"
+                                    onClick={toggleBrowserAlerts}
+                                    className={`alerts-pill-btn ${alertsEnabled && permissionState === 'granted' ? 'enabled' : ''}`}
+                                    style={{ borderRadius: '11px', padding: '8px 11px', fontSize: '12.5px' }}
+                                    title={alertsEnabled && permissionState === 'granted' ? 'إشعارات الطلبات مفعّلة' : 'تفعيل إشعارات الطلبات'}
+                                >
+                                    {alertsEnabled && permissionState === 'granted' ? <Bell size={16} /> : <BellOff size={16} />}
+                                    <span className="mobile-hide">
+                                        {permissionState === 'granted'
+                                            ? (alertsEnabled ? 'الإشعارات مفعّلة' : 'الإشعارات مكتومة')
+                                            : 'تفعيل الإشعارات'}
+                                    </span>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    onClick={() => setIsAdminCreatingRequest(true)}
+                                    style={{
+                                        background: 'linear-gradient(135deg, var(--primary-color) 0%, var(--primary-hover) 100%)',
+                                        color: 'white',
+                                        padding: '9px 14px',
+                                        borderRadius: '11px',
+                                        border: 'none',
+                                        fontWeight: 800,
+                                        fontSize: '13px',
+                                        cursor: 'pointer',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '6px',
+                                        boxShadow: '0 4px 14px rgba(59, 130, 246, 0.28)',
+                                    }}
+                                    className="hover-scale tap-effect"
+                                >
+                                    <PlusCircle size={17} />
+                                    <span>طلب جديد</span>
+                                </button>
+                            </>
+                        )}
+                    </div>
+                </div>
 
 
-            {activeTab === 'branches' && (
+            {activeTab === 'branches' && canAccessAdminTab(staffSession, 'branches') && (
                 <>
-                    <div className="admin-header-row">
-                        <h2 style={{ fontSize: '1.5rem', fontWeight: 800 }}>الفروع <span style={{ color: 'var(--text-secondary)', fontSize: '1rem', fontWeight: 500 }}>({totalBranches})</span></h2>
-                        <div className="admin-actions" style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <div className="admin-header-row" style={{ gap: '12px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                            <h2 style={{ fontSize: '1.45rem', fontWeight: 900, margin: 0 }}>إدارة الفروع</h2>
+                            <span style={{ background: 'rgba(37, 99, 235, 0.1)', color: 'var(--primary-color)', padding: '4px 12px', borderRadius: '999px', fontSize: '0.82rem', fontWeight: 800 }}>
+                                {totalBranches} فرع
+                            </span>
+                        </div>
+                        <div className="admin-actions" style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center' }}>
                             <div style={{ position: 'relative', flex: '1 1 200px' }}>
-                                <Search style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)' }} size={16} color="var(--text-secondary)" />
+                                <Search style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} size={16} color="var(--text-secondary)" />
                                 <input 
                                     type="text" 
-                                    placeholder={lang === 'ar' ? "بحث في الفروع..." : "Search branches..."}
+                                    placeholder={lang === 'ar' ? "بحث بالاسم أو العنوان..." : "Search branches..."}
                                     value={searchTerm} 
                                     onChange={(e) => setSearchTerm(e.target.value)} 
                                     style={{ 
                                         padding: '10px 36px 10px 12px', 
-                                        borderRadius: '8px', 
+                                        borderRadius: '12px', 
                                         border: '1px solid var(--border-color)', 
                                         width: '100%',
                                         background: 'var(--surface-color)',
                                         fontSize: '14px',
                                         color: 'var(--text-primary)',
                                         height: '42px',
-                                        transition: 'all 0.3s ease'
                                     }} 
                                 />
                             </div>
@@ -911,17 +1138,17 @@ const AdminDashboard: React.FC = () => {
                                     value={filterCity}
                                     onChange={(e) => setFilterCity(e.target.value)}
                                     style={{
-                                        padding: '10px 12px 10px 36px', 
-                                        borderRadius: '8px', 
+                                        padding: '10px 12px 10px 34px', 
+                                        borderRadius: '12px', 
                                         border: '1px solid var(--border-color)', 
                                         width: '100%',
                                         background: 'var(--surface-color)',
                                         fontSize: '14px',
+                                        fontWeight: 700,
                                         color: 'var(--text-primary)',
                                         appearance: 'none',
                                         height: '42px',
                                         cursor: 'pointer',
-                                        transition: 'all 0.3s ease'
                                     }}
                                 >
                                     <option value="all">{lang === 'ar' ? "كل المدن" : "All Cities"}</option>
@@ -931,71 +1158,48 @@ const AdminDashboard: React.FC = () => {
                                 </select>
                                 <ChevronDown size={16} color="var(--text-secondary)" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
                             </div>
-                            <div style={{ display: 'flex', gap: '8px' }}>
-                                
-                                <button 
-                                    onClick={() => setIsFormOpen(true)}
-                                    style={{ 
-                                        display: 'flex', 
-                                        alignItems: 'center', 
-                                        gap: '8px', 
-                                        background: 'var(--primary-color)', 
-                                        color: 'white', 
-                                        border: 'none', 
-                                        padding: '10px 16px', 
-                                        borderRadius: '10px', 
-                                        fontWeight: 700,
-                                        cursor: 'pointer',
-                                        transition: 'all 0.3s ease'
-                                    }}
-                                >
-                                    <Plus size={18} /> 
-                                    <span>{lang === 'ar' ? 'إضافة فرع' : 'Add Branch'}</span>
-                                </button>
-                            </div>
                             <button 
+                                type="button"
                                 onClick={() => setIsExportBranchesModalOpen(true)} 
                                 style={{ 
-                                    background: '#10b981', // Green for Excel
-                                    color: 'white', 
-                                    padding: '0 1rem', 
+                                    background: 'rgba(16, 185, 129, 0.12)',
+                                    color: 'var(--success)', 
+                                    padding: '0 14px', 
                                     height: '42px',
-                                    borderRadius: '8px', 
-                                    border: 'none', 
-                                    fontWeight: 700, 
+                                    borderRadius: '12px', 
+                                    border: '1px solid rgba(16, 185, 129, 0.3)', 
+                                    fontWeight: 800, 
                                     cursor: 'pointer', 
-                                    display: 'flex', 
+                                    display: 'inline-flex', 
                                     alignItems: 'center', 
                                     justifyContent: 'center',
-                                    gap: '0.5rem',
-                                    fontSize: '14px',
+                                    gap: '6px',
+                                    fontSize: '13.5px',
                                     flexShrink: 0,
-                                    boxShadow: '0 4px 6px rgba(16, 185, 129, 0.2)',
-                                    transition: 'all 0.3s ease'
                                 }}
                             >
-                                <FileDown size={18} />
-                                <span className="mobile-hide">{lang === 'ar' ? 'تصدير إكسل' : 'Export Excel'}</span>
+                                <FileDown size={17} />
+                                <span>{lang === 'ar' ? 'تصدير Excel' : 'Export Excel'}</span>
                             </button>
                             <button 
+                                type="button"
                                 onClick={() => setIsFormOpen(true)} 
                                 style={{ 
-                                    background: 'var(--primary-color)', // Blue for Add
+                                    background: 'var(--grad-primary)',
                                     color: 'white', 
-                                    padding: '0 1rem', 
+                                    padding: '0 16px', 
                                     height: '42px',
-                                    borderRadius: '8px', 
+                                    borderRadius: '12px', 
                                     border: 'none', 
-                                    fontWeight: 700, 
+                                    fontWeight: 800, 
                                     cursor: 'pointer', 
-                                    display: 'flex', 
+                                    display: 'inline-flex', 
                                     alignItems: 'center', 
                                     justifyContent: 'center',
-                                    gap: '0.5rem',
-                                    fontSize: '14px',
+                                    gap: '6px',
+                                    fontSize: '13.5px',
                                     flexShrink: 0,
-                                    boxShadow: '0 4px 6px rgba(59, 130, 246, 0.2)',
-                                    transition: 'all 0.3s ease'
+                                    boxShadow: '0 6px 16px rgba(37, 99, 235, 0.24)',
                                 }}
                             >
                                 <Plus size={18} /> 
@@ -1025,6 +1229,60 @@ const AdminDashboard: React.FC = () => {
                         </div>
                     </div>
 
+                    {/* Organization & View Mode Controls (#4 + #5) */}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '12px' }}>
+                        <div className="admin-view-controls">
+                            <button
+                                type="button"
+                                onClick={() => handleChangeViewMode('cards')}
+                                className={`admin-pill-chip ${adminViewMode === 'cards' ? 'active' : ''}`}
+                            >
+                                <LayoutGrid size={14} /> بطاقات
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => handleChangeViewMode('table')}
+                                className={`admin-pill-chip ${adminViewMode === 'table' ? 'active' : ''}`}
+                            >
+                                <List size={14} /> جدول مضغوط
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleToggleGroupByCity}
+                                className={`admin-pill-chip ${groupBranchesByCity ? 'active' : ''}`}
+                            >
+                                <MapPin size={14} /> تجميع حسب المدينة
+                            </button>
+                        </div>
+
+                        {groupBranchesByCity && filteredBranches.length > 0 && (
+                            <div style={{ display: 'flex', gap: '6px' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => setCollapsedCities({})}
+                                    className="admin-pill-chip"
+                                    style={{ height: '32px', fontSize: '11.5px' }}
+                                >
+                                    فتح الكل
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const allClosed: Record<string, boolean> = {};
+                                        filteredBranches.forEach((b) => {
+                                            allClosed[resolveBranchCity(b)] = true;
+                                        });
+                                        setCollapsedCities(allClosed);
+                                    }}
+                                    className="admin-pill-chip"
+                                    style={{ height: '32px', fontSize: '11.5px' }}
+                                >
+                                    طيّ الكل
+                                </button>
+                            </div>
+                        )}
+                    </div>
+
                     {isLoading ? (
                         <div style={{ display: 'grid', gap: '1rem', marginTop: '1rem' }}>
                             {[1, 2, 3].map(i => (
@@ -1034,93 +1292,194 @@ const AdminDashboard: React.FC = () => {
                                 </div>
                             ))}
                         </div>
-                    ) : (
-                        <div className="responsive-table-container glass">
-                            <table className="admin-table">
-                                <thead>
-                                    <tr>
-                                        <th>اسم الفرع</th>
-                                        <th className="mobile-hide">العنوان</th>
-                                        <th>الحالة</th>
-                                        <th>الإجراءات</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {filteredBranches.length === 0 ? (
-                                        <tr className="animate-fade-in">
-                                            <td colSpan={4} style={{ textAlign: 'center', padding: '3.5rem' }}>
-                                                <div className="empty-state-container" style={{ padding: 0 }}>
-                                                    <AlertCircle className="empty-state-icon" style={{ width: 40, height: 40 }} />
-                                                    <div className="empty-state-title" style={{ fontSize: '1.1rem' }}>
-                                                        {lang === 'ar' ? 'لا توجد فروع مطابقة' : 'No matching branches'}
-                                                    </div>
-                                                </div>
-                                            </td>
+                    ) : filteredBranches.length === 0 ? (
+                        <div className="mobile-data-card" style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: '2.5rem' }}>
+                            <AlertCircle size={34} style={{ margin: '0 auto 8px', opacity: 0.45 }} />
+                            <div style={{ fontWeight: 800 }}>{lang === 'ar' ? 'لا توجد فروع مطابقة' : 'No matching branches'}</div>
+                        </div>
+                    ) : (() => {
+                        const renderBranchTable = (items: Branch[]) => (
+                            <div className="admin-compact-wrap">
+                                <table className="admin-table" style={{ minWidth: '540px' }}>
+                                    <thead>
+                                        <tr>
+                                            <th>اسم الفرع</th>
+                                            <th>العنوان / الدوام</th>
+                                            <th>الحالة</th>
+                                            <th>الإجراءات</th>
                                         </tr>
-                                    ) : filteredBranches.map(b => (
-                                        <tr key={b.id} className="animate-fade-in">
-                                            <td>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                                    <div style={{ width: '32px', height: '32px', borderRadius: '50%', overflow: 'hidden', background: 'var(--bg-color)', border: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                                                        {b.imageUrl ? (
-                                                            <img src={b.imageUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                                                        ) : (
-                                                            <ImageIcon size={14} color="var(--text-secondary)" style={{ opacity: 0.5 }} />
-                                                        )}
-                                                    </div>
-                                                    <div>
-                                                        <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>{b.name}</div>
-                                                        <div style={{ display: 'block' }} className="desktop-hide">
-                                                            <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{b.address}</span>
+                                    </thead>
+                                    <tbody>
+                                        {items.map((b) => (
+                                            <tr key={b.id} className="animate-fade-in">
+                                                <td>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                                        <div style={{ width: '36px', height: '36px', borderRadius: '10px', overflow: 'hidden', background: 'var(--bg-color)', border: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                                                            {b.imageUrl ? (
+                                                                <img src={b.imageUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                                            ) : (
+                                                                <ImageIcon size={15} color="var(--text-secondary)" style={{ opacity: 0.5 }} />
+                                                            )}
+                                                        </div>
+                                                        <div>
+                                                            <div style={{ fontWeight: 800, fontSize: '0.92rem' }}>{b.name}</div>
+                                                            <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>{resolveBranchCity(b)}</div>
                                                         </div>
                                                     </div>
+                                                </td>
+                                                <td style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', maxWidth: '260px' }}>
+                                                    <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{b.address}</div>
+                                                    <div style={{ fontSize: '0.74rem', color: 'var(--primary-color)', fontWeight: 700, marginTop: '2px' }}>
+                                                        {formatWorkingHoursLabel(b.workingHours, lang)}
+                                                    </div>
+                                                </td>
+                                                <td>
+                                                    <span style={{
+                                                        padding: '4px 10px',
+                                                        borderRadius: '999px',
+                                                        background: b.status === 'مفتوح' ? 'rgba(16, 185, 129, 0.1)' : b.status === 'تحت الصيانة' ? 'rgba(249, 115, 22, 0.1)' : 'rgba(239, 68, 68, 0.1)',
+                                                        color: b.status === 'مفتوح' ? 'var(--success)' : b.status === 'تحت الصيانة' ? '#f97316' : 'var(--error)',
+                                                        fontSize: '0.75rem',
+                                                        fontWeight: 800,
+                                                        whiteSpace: 'nowrap',
+                                                    }}>
+                                                        {b.status}
+                                                    </span>
+                                                </td>
+                                                <td style={{ textAlign: 'left' }}>
+                                                    <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => { setEditingBranch(b); setIsFormOpen(true); }}
+                                                            style={{ background: 'rgba(59, 130, 246, 0.1)', border: 'none', color: 'var(--primary-color)', cursor: 'pointer', padding: '8px', borderRadius: '10px' }}
+                                                            title="تعديل"
+                                                        >
+                                                            <Edit2 size={16} />
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleDelete(b.id, b.name)}
+                                                            style={{ background: 'rgba(239, 68, 68, 0.1)', border: 'none', color: 'var(--error)', cursor: 'pointer', padding: '8px', borderRadius: '10px' }}
+                                                            title="حذف"
+                                                        >
+                                                            <Trash2 size={16} />
+                                                        </button>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        );
+
+                        const renderBranchCards = (items: Branch[]) => (
+                            <div className="admin-cards-grid">
+                                {items.map((b) => (
+                                    <div key={b.id} className="admin-data-card animate-fade-in">
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px' }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                                                <div style={{ width: '40px', height: '40px', borderRadius: '11px', overflow: 'hidden', background: 'var(--bg-color)', border: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                                                    {b.imageUrl ? (
+                                                        <img src={b.imageUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                                    ) : (
+                                                        <MapPin size={16} color="var(--primary-color)" />
+                                                    )}
                                                 </div>
-                                            </td>
-                                            <td className="mobile-hide" style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', maxWidth: '250px' }}>{b.address}</td>
-                                            <td>
-                                                <span style={{ 
-                                                    padding: '4px 10px', 
-                                                    borderRadius: '8px', 
-                                                    background: b.status === 'مفتوح' 
-                                                        ? 'rgba(16, 185, 129, 0.1)' 
-                                                        : b.status === 'تحت الصيانة' 
-                                                            ? 'rgba(249, 115, 22, 0.1)' 
-                                                            : 'rgba(239, 68, 68, 0.1)', 
-                                                    color: b.status === 'مفتوح' 
-                                                        ? 'var(--success)' 
-                                                        : b.status === 'تحت الصيانة' 
-                                                            ? '#f97316' 
-                                                            : 'var(--error)', 
-                                                    fontSize: '0.75rem', 
-                                                    fontWeight: 800 
-                                                }}>
-                                                    {b.status}
-                                                </span>
-                                            </td>
-                                            <td style={{ textAlign: 'left' }}>
-                                                <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-                                                    <button 
-                                                        onClick={() => { setEditingBranch(b); setIsFormOpen(true); }} 
-                                                        style={{ background: 'rgba(59, 130, 246, 0.1)', border: 'none', color: 'var(--primary-color)', cursor: 'pointer', padding: '8px', borderRadius: '8px' }}
-                                                        title="تعديل"
-                                                    >
-                                                        <Edit2 size={16} />
-                                                    </button>
-                                                    <button 
-                                                        onClick={() => handleDelete(b.id, b.name)} 
-                                                        style={{ background: 'rgba(239, 68, 68, 0.1)', border: 'none', color: 'var(--error)', cursor: 'pointer', padding: '8px', borderRadius: '8px' }}
-                                                        title="حذف"
-                                                    >
-                                                        <Trash2 size={16} />
-                                                    </button>
+                                                <div style={{ minWidth: 0 }}>
+                                                    <div style={{ fontSize: '14.5px', fontWeight: 800, color: 'var(--text-primary)' }}>{b.name}</div>
+                                                    <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{resolveBranchCity(b)}</div>
                                                 </div>
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    )}
+                                            </div>
+                                            <span style={{
+                                                padding: '4px 10px',
+                                                borderRadius: '999px',
+                                                background: b.status === 'مفتوح' ? 'rgba(16, 185, 129, 0.1)' : b.status === 'تحت الصيانة' ? 'rgba(249, 115, 22, 0.1)' : 'rgba(239, 68, 68, 0.1)',
+                                                color: b.status === 'مفتوح' ? 'var(--success)' : b.status === 'تحت الصيانة' ? '#f97316' : 'var(--error)',
+                                                fontSize: '11.5px',
+                                                fontWeight: 800,
+                                                flexShrink: 0,
+                                            }}>
+                                                {b.status}
+                                            </span>
+                                        </div>
+                                        <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                                            {b.address || '-'}
+                                        </div>
+                                        <div style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--primary-color)', background: 'rgba(37, 99, 235, 0.07)', padding: '5px 9px', borderRadius: '9px', width: 'fit-content' }}>
+                                            {formatWorkingHoursLabel(b.workingHours, lang)}
+                                        </div>
+                                        <div style={{ display: 'flex', gap: '8px', paddingTop: '4px', borderTop: '1px solid var(--border-color)' }}>
+                                            <button
+                                                type="button"
+                                                onClick={() => { setEditingBranch(b); setIsFormOpen(true); }}
+                                                style={{ flex: 1, background: 'rgba(59, 130, 246, 0.1)', border: 'none', color: 'var(--primary-color)', padding: '8px 10px', borderRadius: '10px', fontSize: '12.5px', fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px', cursor: 'pointer' }}
+                                            >
+                                                <Edit2 size={14} /> تعديل
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleDelete(b.id, b.name)}
+                                                style={{ background: 'rgba(239, 68, 68, 0.1)', border: 'none', color: 'var(--error)', padding: '8px 14px', borderRadius: '10px', fontSize: '12.5px', fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px', cursor: 'pointer' }}
+                                            >
+                                                <Trash2 size={14} /> حذف
+                                            </button>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        );
+
+                        if (!groupBranchesByCity) {
+                            return adminViewMode === 'cards'
+                                ? renderBranchCards(filteredBranches)
+                                : renderBranchTable(filteredBranches);
+                        }
+
+                        const grouped = new Map<string, Branch[]>();
+                        filteredBranches.forEach((b) => {
+                            const city = resolveBranchCity(b);
+                            const arr = grouped.get(city) || [];
+                            arr.push(b);
+                            grouped.set(city, arr);
+                        });
+                        const sortedCities = Array.from(grouped.entries()).sort((a, b) => a[0].localeCompare(b[0], 'ar'));
+
+                        return (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                                {sortedCities.map(([city, cityItems]) => {
+                                    const isCollapsed = !!collapsedCities[city];
+                                    const openInCity = cityItems.filter((x) => x.status === 'مفتوح').length;
+                                    return (
+                                        <div key={city} className="city-accordion-card">
+                                            <button
+                                                type="button"
+                                                onClick={() => setCollapsedCities((prev) => ({ ...prev, [city]: !prev[city] }))}
+                                                className="city-accordion-header"
+                                            >
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                                                    <MapPin size={17} color="var(--primary-color)" />
+                                                    <span style={{ fontWeight: 900, fontSize: '15px' }}>{city}</span>
+                                                    <span style={{ fontSize: '11.5px', fontWeight: 800, padding: '2px 9px', borderRadius: '999px', background: 'rgba(37, 99, 235, 0.12)', color: 'var(--primary-color)' }}>
+                                                        {cityItems.length} فرع
+                                                    </span>
+                                                    <span style={{ fontSize: '11.5px', fontWeight: 800, padding: '2px 9px', borderRadius: '999px', background: 'rgba(16, 185, 129, 0.12)', color: 'var(--success)' }}>
+                                                        {openInCity} مفتوح
+                                                    </span>
+                                                </div>
+                                                {isCollapsed ? <ChevronDown size={18} color="var(--text-secondary)" /> : <ChevronUp size={18} color="var(--text-secondary)" />}
+                                            </button>
+                                            {!isCollapsed && (
+                                                <div style={{ padding: '12px' }}>
+                                                    {adminViewMode === 'cards' ? renderBranchCards(cityItems) : renderBranchTable(cityItems)}
+                                                </div>
+                                            )}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        );
+                    })()}
                 </>
             )}
 
@@ -1289,8 +1648,8 @@ const AdminDashboard: React.FC = () => {
                         </button>
                     </div>
 
-                    {/* Companies List Table */}
-                    <div className="responsive-table-container glass">
+                    {/* Companies List Table (Desktop) */}
+                    <div className="responsive-table-container glass desktop-table-only">
                         <table className="admin-table">
                             <thead>
                                 <tr>
@@ -1347,6 +1706,59 @@ const AdminDashboard: React.FC = () => {
                             </tbody>
                         </table>
                     </div>
+
+                    {/* Companies Cards (Mobile) */}
+                    <div className="mobile-cards-list">
+                        {companies.length === 0 ? (
+                            <div className="mobile-data-card" style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: '2rem' }}>
+                                لا توجد شركات مسجلة حالياً.
+                            </div>
+                        ) : (
+                            companies.map(c => (
+                                <div key={c.id} className="mobile-data-card">
+                                    <div className="mobile-card-header">
+                                        <span style={{ fontWeight: 800, fontSize: '15px' }}>{c.name}</span>
+                                        <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                                            {new Date(c.createdAt).toLocaleDateString('ar-SA')}
+                                        </span>
+                                    </div>
+                                    <div className="mobile-card-row">
+                                        <span className="mobile-card-label">اسم المستخدم</span>
+                                        <span className="mobile-card-val" style={{ fontFamily: 'monospace', color: 'var(--primary-color)' }}>{c.username || '-'}</span>
+                                    </div>
+                                    <div className="mobile-card-row">
+                                        <span className="mobile-card-label">كلمة المرور</span>
+                                        <span className="mobile-card-val" style={{ fontFamily: 'monospace' }}>{c.password || '-'}</span>
+                                    </div>
+                                    <div className="mobile-card-row">
+                                        <span className="mobile-card-label">الجوال / المسؤول</span>
+                                        <span className="mobile-card-val">{c.phone || '-'} {c.managerName ? `• ${c.managerName}` : ''}</span>
+                                    </div>
+                                    <div className="mobile-card-actions">
+                                        <button
+                                            onClick={() => navigate(`/admin/company-invoices/${c.id}`)}
+                                            style={{ flex: 1, background: 'rgba(59, 130, 246, 0.1)', border: 'none', color: 'var(--primary-color)', padding: '9px 10px', borderRadius: '10px', fontSize: '12.5px', fontWeight: 700 }}
+                                        >
+                                            <FileText size={14} /> الفواتير
+                                        </button>
+                                        <button
+                                            onClick={() => openManageHiddenBranchesModal(c)}
+                                            style={{ flex: 1, background: 'rgba(245, 158, 11, 0.1)', border: 'none', color: 'var(--accent-orange)', padding: '9px 10px', borderRadius: '10px', fontSize: '12.5px', fontWeight: 700 }}
+                                        >
+                                            <Settings size={14} /> الفروع
+                                        </button>
+                                        <button
+                                            onClick={() => handleDeleteCompany(c.id, c.name)}
+                                            style={{ background: 'rgba(239, 68, 68, 0.1)', border: 'none', color: 'var(--error)', padding: '9px 12px', borderRadius: '10px', fontSize: '12.5px', fontWeight: 700 }}
+                                            aria-label="حذف"
+                                        >
+                                            <Trash2 size={14} />
+                                        </button>
+                                    </div>
+                                </div>
+                            ))
+                        )}
+                    </div>
                 </div>
             )}
 
@@ -1371,41 +1783,47 @@ const AdminDashboard: React.FC = () => {
             )}
             
             {activeTab === 'requests' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
                     {/* Filters & Export Header */}
-                    <div className="admin-header-row" style={{ margin: 0 }}>
-                        <h2 style={{ fontSize: '1.4rem', fontWeight: 800 }}>سجل طلبات الصيانة العام</h2>
-                        <div className="admin-actions">
-                            <div style={{ position: 'relative', width: '240px' }}>
-                                <Search style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)' }} size={16} color="var(--text-secondary)" />
+                    <div className="admin-header-row" style={{ margin: 0, gap: '12px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                            <h2 style={{ fontSize: '1.45rem', fontWeight: 900, margin: 0 }}>سجل طلبات الصيانة العام</h2>
+                            <span style={{ background: 'rgba(37, 99, 235, 0.1)', color: 'var(--primary-color)', padding: '4px 12px', borderRadius: '999px', fontSize: '0.82rem', fontWeight: 800 }}>
+                                {requests.length} طلب
+                            </span>
+                        </div>
+                        <div className="admin-actions" style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                            <div style={{ position: 'relative', flex: '1 1 220px' }}>
+                                <Search style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} size={16} color="var(--text-secondary)" />
                                 <input 
                                     type="text" 
                                     placeholder="بحث برقم اللوحة أو رقم الطلب..." 
                                     value={requestSearch} 
                                     onChange={(e) => setRequestSearch(e.target.value)} 
                                     style={{ 
-                                        padding: '10px 40px 10px 12px', 
-                                        borderRadius: '10px', 
+                                        padding: '10px 38px 10px 12px', 
+                                        borderRadius: '12px', 
                                         border: '1px solid var(--border-color)', 
                                         width: '100%',
+                                        height: '42px',
                                         background: 'var(--surface-color)',
-                                        fontSize: '14.5px'
+                                        fontSize: '14px'
                                     }} 
                                 />
                             </div>
                             <select 
                                 value={requestStatusFilter}
-                                onChange={(e) => setRequestStatusFilter(e.target.value as any)}
+                                onChange={(e) => setRequestStatusFilter(e.target.value as 'all' | 'active' | 'completed')}
                                 style={{
                                     padding: '10px 14px',
-                                    borderRadius: '10px',
+                                    borderRadius: '12px',
                                     border: '1px solid var(--border-color)',
                                     background: 'var(--surface-color)',
                                     color: 'var(--text-primary)',
-                                    fontSize: '14.5px',
+                                    fontSize: '13.5px',
                                     fontWeight: 700,
                                     outline: 'none',
-                                    height: '40px'
+                                    height: '42px'
                                 }}
                             >
                                 <option value="all">كل الحالات</option>
@@ -1415,159 +1833,218 @@ const AdminDashboard: React.FC = () => {
                                 <option value="rejected">مرفوضة</option>
                             </select>
                             <button 
+                                type="button"
                                 onClick={() => setIsAdminCreatingRequest(true)}
                                 style={{ 
-                                    background: 'var(--primary-color)', 
+                                    background: 'var(--grad-primary)', 
                                     color: 'white', 
-                                    padding: '10px 18px', 
-                                    borderRadius: '10px', 
+                                    padding: '0 16px', 
+                                    borderRadius: '12px', 
                                     border: 'none', 
-                                    fontWeight: 700, 
+                                    fontWeight: 800, 
                                     cursor: 'pointer', 
-                                    display: 'flex', 
+                                    display: 'inline-flex', 
                                     alignItems: 'center', 
                                     gap: '6px',
-                                    fontSize: '14.5px',
-                                    height: '40px',
-                                    boxShadow: '0 4px 10px rgba(59, 130, 246, 0.2)'
+                                    fontSize: '13.5px',
+                                    height: '42px',
+                                    boxShadow: '0 6px 16px rgba(37, 99, 235, 0.24)'
                                 }}
                             >
-                                <span>➕ إنشاء طلب لشركة</span>
+                                <Plus size={16} /> <span>إنشاء طلب لشركة</span>
                             </button>
                             <button 
+                                type="button"
                                 onClick={() => setIsExportRequestsModalOpen(true)} 
                                 style={{ 
-                                    background: 'var(--surface-color)', 
-                                    color: 'var(--text-primary)', 
-                                    padding: '10px 18px', 
-                                    borderRadius: '10px', 
-                                    border: '1px solid var(--border-color)', 
-                                    fontWeight: 700, 
+                                    background: 'rgba(16, 185, 129, 0.12)', 
+                                    color: 'var(--success)', 
+                                    padding: '0 14px', 
+                                    borderRadius: '12px', 
+                                    border: '1px solid rgba(16, 185, 129, 0.3)', 
+                                    fontWeight: 800, 
                                     cursor: 'pointer', 
-                                    display: 'flex', 
+                                    display: 'inline-flex', 
                                     alignItems: 'center', 
                                     gap: '6px',
-                                    fontSize: '14.5px',
-                                    height: '40px'
+                                    fontSize: '13.5px',
+                                    height: '42px'
                                 }}
                             >
                                 <FileDown size={16} />
                                 <span>تصدير الطلبات</span>
                             </button>
+                            <div className="admin-view-controls">
+                                <button
+                                    type="button"
+                                    onClick={() => handleChangeViewMode('cards')}
+                                    className={`admin-pill-chip ${adminViewMode === 'cards' ? 'active' : ''}`}
+                                    style={{ height: '42px' }}
+                                >
+                                    <LayoutGrid size={14} /> بطاقات
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => handleChangeViewMode('table')}
+                                    className={`admin-pill-chip ${adminViewMode === 'table' ? 'active' : ''}`}
+                                    style={{ height: '42px' }}
+                                >
+                                    <List size={14} /> جدول مضغوط
+                                </button>
+                            </div>
                         </div>
                     </div>
 
-                    {/* Requests Logs Table */}
-                    <div className="responsive-table-container glass">
-                        <table className="admin-table">
-                            <thead>
-                                <tr>
-                                    <th>رقم الطلب</th>
-                                    <th>الشركة</th>
-                                    <th>رقم اللوحة</th>
-                                    <th>الخدمة المطلوبة</th>
-                                    <th>الفروع الموجهة</th>
-                                    <th>الحالة</th>
-                                    <th>تاريخ الإنشاء</th>
-                                    <th>تاريخ التنفيذ</th>
-                                    <th>الفرع المنفذ</th>
-                                    <th>التقييم</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {(() => {
-                                    const filtered = requests.filter(r => {
-                                        const matchesQuery = r.plateNumber.toLowerCase().includes(requestSearch.toLowerCase()) || r.id.toLowerCase().includes(requestSearch.toLowerCase());
-                                        const matchesStatus = requestStatusFilter === 'all' || r.status === requestStatusFilter;
-                                        return matchesQuery && matchesStatus;
-                                    });
+                    {(() => {
+                        const filtered = requests.filter(r => {
+                            const matchesQuery = r.plateNumber.toLowerCase().includes(requestSearch.toLowerCase()) || r.id.toLowerCase().includes(requestSearch.toLowerCase());
+                            const matchesStatus = requestStatusFilter === 'all' || r.status === requestStatusFilter;
+                            return matchesQuery && matchesStatus;
+                        });
+                        const getBranchNamesStr = (ids: string[]) => {
+                            if (!ids || ids.includes('all')) return 'الكل';
+                            return ids.map(id => branches.find(b => b.id === id)?.name || id).join('، ');
+                        };
 
-                                    if (filtered.length === 0) {
+                        if (adminViewMode === 'cards') {
+                            return filtered.length === 0 ? (
+                                <div className="mobile-data-card" style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: '2rem' }}>
+                                    لا توجد طلبات مطابقة للبحث.
+                                </div>
+                            ) : (
+                                <div className="admin-cards-grid">
+                                    {filtered.map(r => {
+                                        const info = getServiceRequestStatusInfo(r.status);
                                         return (
+                                            <div key={r.id} className="admin-data-card">
+                                                <div className="mobile-card-header">
+                                                    <div>
+                                                        <div style={{ fontWeight: 900, fontSize: '14.5px', color: 'var(--primary-color)' }}>#{r.id}</div>
+                                                        <div style={{ fontWeight: 800, fontSize: '13.5px', marginTop: '2px' }}>{r.companyName} • {r.plateNumber}</div>
+                                                    </div>
+                                                    <span style={{ padding: '4px 10px', borderRadius: '8px', background: info.bgRgba, color: info.color, fontSize: '11.5px', fontWeight: 800, whiteSpace: 'nowrap' }}>
+                                                        {info.label}
+                                                    </span>
+                                                </div>
+                                                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)', lineHeight: 1.45 }}>
+                                                    {r.serviceDescription}
+                                                </div>
+                                                <div className="mobile-card-row">
+                                                    <span className="mobile-card-label">الفروع الموجهة</span>
+                                                    <span className="mobile-card-val" style={{ color: 'var(--primary-color)' }}>{getBranchNamesStr(r.targetBranchIds)}</span>
+                                                </div>
+                                                <div className="mobile-card-row">
+                                                    <span className="mobile-card-label">الفرع المنفّذ</span>
+                                                    <span className="mobile-card-val">{r.branchName || '—'}</span>
+                                                </div>
+                                                <div className="mobile-card-row">
+                                                    <span className="mobile-card-label">التاريخ</span>
+                                                    <span className="mobile-card-val" style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+                                                        {new Date(r.createdAt).toLocaleString('ar-SA')}
+                                                    </span>
+                                                </div>
+                                                {r.status === 'rejected' && r.rejectionReason && (
+                                                    <div style={{ fontSize: '12px', color: 'var(--error)', background: 'rgba(239,68,68,0.08)', padding: '6px 10px', borderRadius: '8px' }}>
+                                                        سبب الرفض: {r.rejectionReason}
+                                                    </div>
+                                                )}
+                                                {r.rating && (
+                                                    <div className="mobile-card-row">
+                                                        <span className="mobile-card-label">التقييم</span>
+                                                        <span className="mobile-card-val" style={{ color: '#eab308' }}>
+                                                            {'★'.repeat(r.rating)}{'☆'.repeat(5 - r.rating)} {r.ratingComment ? `— ${r.ratingComment}` : ''}
+                                                        </span>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            );
+                        }
+
+                        return (
+                            <div className="admin-compact-wrap">
+                                <table className="admin-table" style={{ minWidth: '860px' }}>
+                                    <thead>
+                                        <tr>
+                                            <th>رقم الطلب</th>
+                                            <th>الشركة</th>
+                                            <th>رقم اللوحة</th>
+                                            <th>الخدمة المطلوبة</th>
+                                            <th>الفروع الموجهة</th>
+                                            <th>الحالة</th>
+                                            <th>تاريخ الإنشاء</th>
+                                            <th>تاريخ التنفيذ</th>
+                                            <th>الفرع المنفذ</th>
+                                            <th>التقييم</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {filtered.length === 0 ? (
                                             <tr>
-                                                <td colSpan={9} style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-secondary)' }}>
+                                                <td colSpan={10} style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-secondary)' }}>
                                                     لا توجد طلبات مطابقة للبحث.
                                                 </td>
                                             </tr>
-                                        );
-                                    }
-
-                                    const getBranchNamesStr = (ids: string[]) => {
-                                        if (!ids || ids.includes('all')) return 'الكل';
-                                        return ids.map(id => branches.find(b => b.id === id)?.name || id).join('، ');
-                                    };
-
-                                    return filtered.map(r => (
-                                        <tr key={r.id}>
-                                            <td style={{ fontWeight: 800, color: 'var(--primary-color)' }}>{r.id}</td>
-                                            <td style={{ fontWeight: 700 }}>{r.companyName}</td>
-                                            <td style={{ fontWeight: 700 }}>{r.plateNumber}</td>
-                                            <td style={{ fontSize: '14.5px' }}>{r.serviceDescription}</td>
-                                            <td style={{ fontSize: '12px', color: 'var(--primary-color)', fontWeight: 600 }}>
-                                                {getBranchNamesStr(r.targetBranchIds)}
-                                            </td>
-                                            <td>
-                                                <span style={{ 
-                                                    padding: '4px 10px', 
-                                                    borderRadius: '8px', 
-                                                    background: r.status === 'active' 
-                                                        ? 'rgba(245, 158, 11, 0.15)' 
-                                                        : r.status === 'transferred'
-                                                            ? 'rgba(59, 130, 246, 0.15)'
-                                                            : r.status === 'rejected'
-                                                                ? 'rgba(239, 68, 68, 0.15)'
-                                                                : 'rgba(16, 185, 129, 0.15)', 
-                                                    color: r.status === 'active' 
-                                                        ? 'var(--accent-orange)' 
-                                                        : r.status === 'transferred'
-                                                            ? 'var(--primary-color)'
-                                                            : r.status === 'rejected'
-                                                                ? 'var(--error)'
-                                                                : 'var(--success)', 
-                                                    fontSize: '0.75rem', 
-                                                    fontWeight: 800 
-                                                }}>
-                                                    {r.status === 'active' ? 'نشط' : r.status === 'transferred' ? 'محول' : r.status === 'rejected' ? 'مرفوض' : 'منفذ ومستلم'}
-                                                </span>
-                                                {r.status === 'rejected' && r.rejectionReason && (
-                                                    <div style={{ fontSize: '10px', color: 'var(--error)', marginTop: '4px', maxWidth: '150px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={r.rejectionReason}>
-                                                        السبب: {r.rejectionReason}
-                                                    </div>
-                                                )}
-                                            </td>
-                                            <td style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                                                {new Date(r.createdAt).toLocaleString('ar-SA')}
-                                            </td>
-                                            <td style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                                                {r.completedAt ? new Date(r.completedAt).toLocaleString('ar-SA') : '-'}
-                                            </td>
-                                            <td style={{ fontWeight: 700, fontSize: '14.5px' }}>{r.branchName || '-'}</td>
-                                            <td>
-                                                {r.rating ? (
-                                                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '2px' }}>
-                                                        <div style={{ display: 'flex', gap: '2px', color: '#eab308' }}>
-                                                            {[1, 2, 3, 4, 5].map(star => (
-                                                                <span key={star} style={{ fontSize: '14px' }}>
-                                                                    {star <= r.rating! ? '★' : '☆'}
-                                                                </span>
-                                                            ))}
-                                                        </div>
-                                                        {r.ratingComment && (
-                                                            <span style={{ fontSize: '10px', color: 'var(--text-secondary)', maxWidth: '120px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={r.ratingComment}>
-                                                                {r.ratingComment}
+                                        ) : filtered.map(r => (
+                                            <tr key={r.id}>
+                                                <td style={{ fontWeight: 800, color: 'var(--primary-color)' }}>{r.id}</td>
+                                                <td style={{ fontWeight: 700 }}>{r.companyName}</td>
+                                                <td style={{ fontWeight: 700 }}>{r.plateNumber}</td>
+                                                <td style={{ fontSize: '14px' }}>{r.serviceDescription}</td>
+                                                <td style={{ fontSize: '12px', color: 'var(--primary-color)', fontWeight: 600 }}>
+                                                    {getBranchNamesStr(r.targetBranchIds)}
+                                                </td>
+                                                <td>
+                                                    {(() => {
+                                                        const info = getServiceRequestStatusInfo(r.status);
+                                                        return (
+                                                            <span style={{ padding: '4px 10px', borderRadius: '8px', background: info.bgRgba, color: info.color, fontSize: '0.75rem', fontWeight: 800 }}>
+                                                                {info.label}
                                                             </span>
-                                                        )}
-                                                    </div>
-                                                ) : (
-                                                    <span style={{ color: 'var(--text-secondary)', fontSize: '12px' }}>-</span>
-                                                )}
-                                            </td>
-                                        </tr>
-                                    ));
-                                })()}
-                            </tbody>
-                        </table>
-                    </div>
+                                                        );
+                                                    })()}
+                                                    {r.status === 'rejected' && r.rejectionReason && (
+                                                        <div style={{ fontSize: '10px', color: 'var(--error)', marginTop: '4px', maxWidth: '150px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={r.rejectionReason}>
+                                                            السبب: {r.rejectionReason}
+                                                        </div>
+                                                    )}
+                                                </td>
+                                                <td style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                                                    {new Date(r.createdAt).toLocaleString('ar-SA')}
+                                                </td>
+                                                <td style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                                                    {r.completedAt ? new Date(r.completedAt).toLocaleString('ar-SA') : '-'}
+                                                </td>
+                                                <td style={{ fontWeight: 700, fontSize: '14px' }}>{r.branchName || '-'}</td>
+                                                <td>
+                                                    {r.rating ? (
+                                                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '2px' }}>
+                                                            <div style={{ display: 'flex', gap: '2px', color: '#eab308' }}>
+                                                                {[1, 2, 3, 4, 5].map(star => (
+                                                                    <span key={star} style={{ fontSize: '14px' }}>
+                                                                        {star <= r.rating! ? '★' : '☆'}
+                                                                    </span>
+                                                                ))}
+                                                            </div>
+                                                            {r.ratingComment && (
+                                                                <span style={{ fontSize: '10px', color: 'var(--text-secondary)', maxWidth: '120px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={r.ratingComment}>
+                                                                    {r.ratingComment}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    ) : (
+                                                        <span style={{ color: 'var(--text-secondary)', fontSize: '12px' }}>-</span>
+                                                    )}
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        );
+                    })()}
 
                     {/* Admin B2B Order Creation Modal */}
                     {isAdminCreatingRequest && (
@@ -1940,8 +2417,148 @@ const AdminDashboard: React.FC = () => {
                 </div>
             )}
 
+            {activeTab === 'company_prices' && (
+                <CompanyPricesView readOnly={!canWriteCompanyPrices(staffSession)} />
+            )}
+
+            {activeTab === 'staff' && staffSession.isSuperAdmin && (
+                <StaffAccountsView />
+            )}
+
+            {activeTab === 'analytics' && (
+                <BranchPerformanceAnalytics requests={requests} branches={branches} />
+            )}
+
             {activeTab === 'settings' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+                    {/* Direct Portal Links Directory */}
+                    <div className="glass animate-slide-up" style={{ padding: '24px', borderRadius: '16px', background: 'var(--surface-color)', border: '1px solid var(--border-color)' }}>
+                        <h2 style={{ fontSize: '1.35rem', fontWeight: 800, margin: '0 0 8px', display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--primary-color)' }}>
+                            <Globe size={22} /> دليل الروابط المباشرة للنظام (كل بوابة برابط مستقل)
+                        </h2>
+                        <p style={{ color: 'var(--text-secondary)', fontSize: '14px', margin: '0 0 18px', lineHeight: 1.6 }}>
+                            تم فصل كل بوابة في مسار مستقل تماماً لمنع التداخل بين الإدارة والخريطة والشركات. يمكنك نسخ أو فتح أي رابط مباشرة وإرساله للموظف أو العميل المناسب:
+                        </p>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '14px' }}>
+                            {[
+                                {
+                                    title: 'بوابة أسعار الذكاء الاصطناعي (للموظفين والفواتير)',
+                                    path: '/prices',
+                                    badge: 'جديد ومخصص للفوترة',
+                                    color: '#3b82f6',
+                                    bg: 'rgba(59, 130, 246, 0.08)',
+                                    desc: 'رابط مستقل وآمن يفتحه الموظف أو الكاشير لاستخراج أسعار الشركات عبر AI وإصدار الفواتير (صلاحية قراءة فقط).'
+                                },
+                                {
+                                    title: 'خريطة الفروع العامة (للعملاء)',
+                                    path: '/map',
+                                    badge: 'والرابط الرئيسي /',
+                                    color: '#10b981',
+                                    bg: 'rgba(16, 185, 129, 0.08)',
+                                    desc: 'يعرض الخريطة والفروع للعملاء دائماً دون تحويلهم إلى لوحة الإدارة أو الفروع.'
+                                },
+                                {
+                                    title: 'لوحة الإدارة العامة',
+                                    path: '/admin',
+                                    badge: 'الأدمن فقط',
+                                    color: '#8b5cf6',
+                                    bg: 'rgba(139, 92, 246, 0.08)',
+                                    desc: 'التحكم الكامل بالفروع، التسعيرات، المحاسبة، المصروفات، وتقارير الأداء.'
+                                },
+                                {
+                                    title: 'بوابة الشركات المتعاقدة (B2B)',
+                                    path: '/company',
+                                    badge: 'للشركات',
+                                    color: '#f59e0b',
+                                    bg: 'rgba(245, 158, 11, 0.08)',
+                                    desc: 'دخول مناديب الشركات لطلب الخدمة ومتابعة مركباتهم وفواتيرهم.'
+                                },
+                                {
+                                    title: 'بوابة الفروع والورش',
+                                    path: '/branch',
+                                    badge: 'للفروع',
+                                    color: '#ec4899',
+                                    bg: 'rgba(236, 72, 153, 0.08)',
+                                    desc: 'تشغيل طلبات الصيانة اليومية وإدارة المهام داخل كل فرع.'
+                                },
+                                {
+                                    title: 'بوابة العمال الميدانيين',
+                                    path: '/worker',
+                                    badge: 'للعمال',
+                                    color: '#06b6d4',
+                                    bg: 'rgba(6, 182, 212, 0.08)',
+                                    desc: 'متابعة طلبات العامل اليومية وتحصيل العهد والمصروفات.'
+                                }
+                            ].map((portal) => {
+                                const fullUrl = `${window.location.origin}${portal.path}`;
+                                return (
+                                    <div
+                                        key={portal.path}
+                                        style={{
+                                            padding: '16px',
+                                            borderRadius: '14px',
+                                            background: 'var(--bg-color)',
+                                            border: '1px solid var(--border-color)',
+                                            display: 'flex',
+                                            flexDirection: 'column',
+                                            gap: '10px'
+                                        }}
+                                    >
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                            <strong style={{ fontSize: '0.96rem', color: 'var(--text-primary)' }}>{portal.title}</strong>
+                                            <span style={{ fontSize: '0.72rem', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', background: portal.bg, color: portal.color }}>
+                                                {portal.badge}
+                                            </span>
+                                        </div>
+                                        <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                                            {portal.desc}
+                                        </p>
+                                        <div
+                                            dir="ltr"
+                                            style={{
+                                                padding: '8px 10px',
+                                                borderRadius: '8px',
+                                                background: 'var(--surface-color)',
+                                                border: '1px dashed var(--border-color)',
+                                                fontFamily: 'monospace',
+                                                fontSize: '0.78rem',
+                                                color: 'var(--text-primary)',
+                                                overflow: 'hidden',
+                                                textOverflow: 'ellipsis',
+                                                whiteSpace: 'nowrap'
+                                            }}
+                                        >
+                                            {fullUrl}
+                                        </div>
+                                        <div style={{ display: 'flex', gap: '8px', marginTop: 'auto' }}>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    navigator.clipboard?.writeText(fullUrl);
+                                                    toast.success(`تم نسخ رابط: ${portal.path}`);
+                                                }}
+                                                className="btn-secondary"
+                                                style={{ flex: 1, padding: '8px 10px', borderRadius: '8px', fontSize: '0.82rem', fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                                            >
+                                                <Copy size={14} /> نسخ الرابط
+                                            </button>
+                                            <a
+                                                href={portal.path}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="btn-primary"
+                                                style={{ flex: 1, padding: '8px 10px', borderRadius: '8px', fontSize: '0.82rem', fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', textDecoration: 'none' }}
+                                            >
+                                                <ExternalLink size={14} /> فتح
+                                            </a>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+
                     <div className="glass animate-slide-up" style={{ padding: '24px', borderRadius: '16px', background: 'var(--surface-color)', border: '1px solid var(--border-color)' }}>
                         <h2 style={{ fontSize: '1.4rem', fontWeight: 800, margin: '0 0 8px', display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--primary-color)' }}>
                             <Settings size={22} /> إعدادات صيانة وتصفية البيانات
@@ -2175,6 +2792,100 @@ const AdminDashboard: React.FC = () => {
                                 </button>
                             </div>
                         </div>
+                    </div>
+
+                    {/* Firestore Security Rules Card (One-Click Copy for Firebase Console) */}
+                    <div className="glass animate-slide-up" style={{ padding: '24px', borderRadius: '20px', background: 'var(--surface-color)', border: '1px solid var(--border-color)' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '12px' }}>
+                            <h2 style={{ fontSize: '1.3rem', fontWeight: 900, margin: 0, display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--primary-color)' }}>
+                                <ShieldCheck size={22} /> قواعد أمان قاعدة البيانات (firestore.rules)
+                            </h2>
+                            <span style={{ background: 'rgba(16, 185, 129, 0.12)', color: 'var(--success)', padding: '4px 12px', borderRadius: '999px', fontSize: '12px', fontWeight: 800 }}>
+                                محدثة بصلاحيات الموظفين (staff_rbac)
+                            </span>
+                        </div>
+                        <p style={{ color: 'var(--text-secondary)', fontSize: '13.5px', margin: '0 0 14px', lineHeight: 1.65 }}>
+                            لنشر قواعد الأمان المحدثة على مشروع Firebase: اضغط <strong>نسخ القواعد</strong> ثم افتح تبويب <strong>Rules</strong> داخل Firestore في لوحة جوجل، الصق الكود واضغط <strong>Publish</strong>.
+                        </p>
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    void navigator.clipboard?.writeText(firestoreRulesRaw);
+                                    toast.success('تم نسخ ملف firestore.rules بالكامل! الصقه في Firebase Console > Rules');
+                                }}
+                                style={{
+                                    background: 'var(--grad-primary)',
+                                    color: '#fff',
+                                    border: 'none',
+                                    padding: '10px 18px',
+                                    borderRadius: '12px',
+                                    fontWeight: 800,
+                                    fontSize: '13.5px',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '7px',
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                <Copy size={16} /> نسخ كود القواعد كاملاً
+                            </button>
+                            <a
+                                href="https://console.firebase.google.com/"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{
+                                    background: 'var(--bg-color)',
+                                    color: 'var(--text-primary)',
+                                    border: '1px solid var(--border-color)',
+                                    padding: '10px 16px',
+                                    borderRadius: '12px',
+                                    fontWeight: 700,
+                                    fontSize: '13.5px',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    textDecoration: 'none',
+                                }}
+                            >
+                                <ExternalLink size={15} /> فتح Firebase Console
+                            </a>
+                            <button
+                                type="button"
+                                onClick={() => setShowRulesPreview((prev) => !prev)}
+                                style={{
+                                    background: 'var(--bg-color)',
+                                    color: 'var(--text-secondary)',
+                                    border: '1px solid var(--border-color)',
+                                    padding: '10px 14px',
+                                    borderRadius: '12px',
+                                    fontWeight: 700,
+                                    fontSize: '13px',
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                {showRulesPreview ? 'إخفاء المعاينة' : 'معاينة القواعد'}
+                            </button>
+                        </div>
+                        {showRulesPreview && (
+                            <pre
+                                dir="ltr"
+                                style={{
+                                    marginTop: '14px',
+                                    padding: '14px',
+                                    borderRadius: '12px',
+                                    background: 'var(--bg-color)',
+                                    border: '1px solid var(--border-color)',
+                                    fontSize: '11.5px',
+                                    lineHeight: 1.55,
+                                    maxHeight: '280px',
+                                    overflow: 'auto',
+                                    textAlign: 'left',
+                                }}
+                            >
+                                {firestoreRulesRaw}
+                            </pre>
+                        )}
                     </div>
 
                     {/* Database Storage Card */}
@@ -2416,6 +3127,348 @@ const AdminDashboard: React.FC = () => {
                 data={requestsPreviewData}
                 onExport={handleConfirmExportRequests}
             />
+
+            {/* Mobile Fixed Bottom Navigation Bar (only when user has 2+ permitted sections) */}
+            {showMobileBottomNav && (
+                <nav
+                    className="admin-bottom-nav"
+                    aria-label="التنقل الرئيسي"
+                    style={{ gridTemplateColumns: `repeat(${Math.max(2, visibleBottomTabs.length + (hasOverflowTabs ? 1 : 0))}, 1fr)` }}
+                >
+                    {visibleBottomTabs.map((tabId) => {
+                        const item = allowedNavItems.find((x) => x.id === tabId)!;
+                        const IconComp = item.icon;
+                        const isActive = activeTab === item.id && !isMobileMenuOpen;
+                        const isCenterPrices = tabId === 'company_prices';
+                        return (
+                            <button
+                                key={tabId}
+                                type="button"
+                                onClick={() => handleSelectTab(tabId)}
+                                className={`admin-bottom-btn ${isActive ? 'active' : ''}`}
+                            >
+                                <div
+                                    style={{
+                                        position: 'relative',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        ...(isCenterPrices
+                                            ? {
+                                                  width: '34px',
+                                                  height: '26px',
+                                                  borderRadius: '9px',
+                                                  background: isActive
+                                                      ? 'linear-gradient(135deg, #7c3aed 0%, #2563eb 100%)'
+                                                      : 'linear-gradient(135deg, rgba(124, 58, 237, 0.16), rgba(37, 99, 235, 0.14))',
+                                                  color: isActive ? '#ffffff' : '#7c3aed',
+                                                  boxShadow: isActive ? '0 3px 10px rgba(124, 58, 237, 0.28)' : 'none',
+                                              }
+                                            : {}),
+                                    }}
+                                >
+                                    <IconComp size={isCenterPrices ? 18 : 20} />
+                                    {tabId === 'requests' && activePendingRequestsCount > 0 && (
+                                        <span className="admin-bottom-badge">{activePendingRequestsCount}</span>
+                                    )}
+                                </div>
+                                <span style={isCenterPrices ? { color: isActive ? '#7c3aed' : 'var(--text-primary)', fontWeight: 800 } : undefined}>
+                                    {item.shortLabel || item.label}
+                                </span>
+                            </button>
+                        );
+                    })}
+                    {hasOverflowTabs && (
+                        <button
+                            type="button"
+                            onClick={() => setIsMobileMenuOpen((v) => !v)}
+                            className={`admin-bottom-btn ${isMobileMenuOpen || !visibleBottomTabs.includes(activeTab) ? 'active' : ''}`}
+                        >
+                            <LayoutGrid size={20} />
+                            <span>القائمة</span>
+                        </button>
+                    )}
+                </nav>
+            )}
+
+            {/* Mobile Organized Categorized Sections Sheet */}
+            {isMobileMenuOpen && (
+                <div
+                    className="admin-drawer-backdrop"
+                    onClick={(e) => {
+                        if (e.target === e.currentTarget) setIsMobileMenuOpen(false);
+                    }}
+                >
+                    <div className="admin-drawer-sheet animate-slide-up">
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '8px' }}>
+                            <div>
+                                <div style={{ fontWeight: 900, fontSize: '16px', color: 'var(--text-primary)' }}>
+                                    {isCustomizingBottomBar
+                                        ? 'اختر حتى 4 أزرار للشريط السفلي'
+                                        : staffSession.isStaff && !staffSession.isSuperAdmin
+                                            ? 'الأقسام المتاحة لك'
+                                            : 'جميع أقسام الإدارة'}
+                                </div>
+                                <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+                                    {isCustomizingBottomBar ? `مختار الآن: ${visibleBottomTabs.length} / 4` : 'اختر القسم للانتقال السريع'}
+                                </div>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => setIsCustomizingBottomBar((v) => !v)}
+                                    style={{
+                                        border: '1px solid var(--border-color)',
+                                        background: isCustomizingBottomBar ? 'rgba(37, 99, 235, 0.12)' : 'var(--bg-color)',
+                                        color: isCustomizingBottomBar ? 'var(--primary-color)' : 'var(--text-secondary)',
+                                        padding: '6px 10px',
+                                        borderRadius: '10px',
+                                        fontSize: '11.5px',
+                                        fontWeight: 800,
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '4px',
+                                    }}
+                                >
+                                    <Sliders size={13} />
+                                    {isCustomizingBottomBar ? 'تم' : 'تخصيص الشريط'}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setIsMobileMenuOpen(false);
+                                        setIsCustomizingBottomBar(false);
+                                    }}
+                                    className="sheet-close-btn"
+                                    aria-label="إغلاق القائمة"
+                                >
+                                    <CloseIcon size={17} />
+                                </button>
+                            </div>
+                        </div>
+
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', overflowY: 'auto', maxHeight: '68dvh', paddingBottom: '6px' }}>
+                            {visibleNavGroups.map((group) => (
+                                <div key={group.title}>
+                                    <div style={{ fontSize: '11.5px', fontWeight: 800, color: 'var(--text-secondary)', marginBottom: '7px' }}>
+                                        {group.title}
+                                    </div>
+                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
+                                        {group.items.map((item) => {
+                                            const IconComp = item.icon;
+                                            const isActive = activeTab === item.id;
+                                            const isPinned = visibleBottomTabs.includes(item.id);
+                                            const activeBg =
+                                                item.accent === 'gradient'
+                                                    ? 'linear-gradient(135deg, #7c3aed 0%, #2563eb 100%)'
+                                                    : item.accent === 'orange'
+                                                        ? 'var(--accent-orange)'
+                                                        : 'var(--primary-color)';
+                                            return (
+                                                <button
+                                                    key={item.id}
+                                                    type="button"
+                                                    onClick={() => (isCustomizingBottomBar ? toggleBottomPinnedTab(item.id) : handleSelectTab(item.id))}
+                                                    style={{
+                                                        display: 'flex',
+                                                        alignItems: 'center',
+                                                        gap: '9px',
+                                                        padding: '12px',
+                                                        borderRadius: '13px',
+                                                        border: isCustomizingBottomBar
+                                                            ? (isPinned ? '1.5px solid var(--primary-color)' : '1px solid var(--border-color)')
+                                                            : (isActive ? 'none' : '1px solid var(--border-color)'),
+                                                        background: isCustomizingBottomBar
+                                                            ? (isPinned ? 'rgba(37, 99, 235, 0.1)' : 'var(--bg-color)')
+                                                            : (isActive ? activeBg : 'var(--bg-color)'),
+                                                        color: isCustomizingBottomBar
+                                                            ? (isPinned ? 'var(--primary-color)' : 'var(--text-primary)')
+                                                            : (isActive ? '#ffffff' : 'var(--text-primary)'),
+                                                        fontWeight: 800,
+                                                        fontSize: '12.5px',
+                                                        textAlign: 'right',
+                                                    }}
+                                                >
+                                                    <IconComp size={18} />
+                                                    <span style={{ flex: 1 }}>{item.label}</span>
+                                                    {isCustomizingBottomBar && isPinned && <Check size={15} />}
+                                                    {!isCustomizingBottomBar && item.id === 'requests' && activePendingRequestsCount > 0 && (
+                                                        <span style={{ fontSize: '10.5px', padding: '1px 6px', borderRadius: '999px', background: isActive ? 'rgba(255,255,255,0.22)' : 'rgba(59,130,246,0.15)', color: isActive ? '#fff' : 'var(--primary-color)' }}>
+                                                            {activePendingRequestsCount}
+                                                        </span>
+                                                    )}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Global Quick Search Palette (#7) */}
+            {isQuickSearchOpen && (
+                <div
+                    className="quick-search-overlay animate-fade-in"
+                    onClick={(e) => {
+                        if (e.target === e.currentTarget) setIsQuickSearchOpen(false);
+                    }}
+                >
+                    <div className="quick-search-card animate-scale-up" dir="rtl">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px 14px', borderBottom: '1px solid var(--border-color)' }}>
+                            <Search size={18} color="var(--primary-color)" />
+                            <input
+                                autoFocus
+                                type="text"
+                                placeholder="ابحث عن فرع، شركة مشغلة، لوحة طلب، أو قسم..."
+                                value={quickSearchQuery}
+                                onChange={(e) => setQuickSearchQuery(e.target.value)}
+                                style={{ flex: 1, border: 'none', background: 'transparent', color: 'var(--text-primary)', fontSize: '14.5px', fontWeight: 700, outline: 'none' }}
+                            />
+                            <button
+                                type="button"
+                                onClick={() => setIsQuickSearchOpen(false)}
+                                style={{ background: 'var(--bg-color)', border: '1px solid var(--border-color)', color: 'var(--text-secondary)', width: '32px', height: '32px', borderRadius: '9px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                            >
+                                <CloseIcon size={15} />
+                            </button>
+                        </div>
+
+                        <div style={{ padding: '12px 14px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px' }} className="custom-scrollbar">
+                            {(() => {
+                                const q = quickSearchQuery.trim().toLowerCase();
+                                const matchedTabs = allowedNavItems.filter((item) => !q || item.label.toLowerCase().includes(q) || (item.shortLabel || '').toLowerCase().includes(q)).slice(0, q ? 6 : 5);
+                                const matchedBranches = canAccessAdminTab(staffSession, 'branches')
+                                    ? branches.filter((b) => !q || b.name.toLowerCase().includes(q) || b.address.toLowerCase().includes(q) || (b.city || '').toLowerCase().includes(q)).slice(0, q ? 6 : 4)
+                                    : [];
+                                const matchedOpCompanies = canAccessAdminTab(staffSession, 'companies-op')
+                                    ? operatingCompanies.filter((c) => !q || c.name.toLowerCase().includes(q)).slice(0, q ? 5 : 3)
+                                    : [];
+                                const matchedRequests = canManageRequests && q
+                                    ? requests.filter((r) => r.plateNumber.toLowerCase().includes(q) || r.id.toLowerCase().includes(q) || r.companyName.toLowerCase().includes(q)).slice(0, 5)
+                                    : [];
+
+                                if (matchedTabs.length === 0 && matchedBranches.length === 0 && matchedOpCompanies.length === 0 && matchedRequests.length === 0) {
+                                    return (
+                                        <div style={{ textAlign: 'center', padding: '28px 12px', color: 'var(--text-secondary)', fontSize: '13.5px' }}>
+                                            لا توجد نتائج مطابقة للبحث «{quickSearchQuery}».
+                                        </div>
+                                    );
+                                }
+
+                                return (
+                                    <>
+                                        {matchedTabs.length > 0 && (
+                                            <div>
+                                                <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--text-secondary)', marginBottom: '6px' }}>الأقسام</div>
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                                    {matchedTabs.map((item) => {
+                                                        const IconComp = item.icon;
+                                                        return (
+                                                            <button
+                                                                key={item.id}
+                                                                type="button"
+                                                                className="quick-search-item"
+                                                                onClick={() => {
+                                                                    handleSelectTab(item.id);
+                                                                    setIsQuickSearchOpen(false);
+                                                                }}
+                                                            >
+                                                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontWeight: 800, fontSize: '13.5px' }}>
+                                                                    <IconComp size={16} color="var(--primary-color)" /> {item.label}
+                                                                </span>
+                                                                <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>فتح القسم</span>
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {matchedBranches.length > 0 && (
+                                            <div>
+                                                <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--text-secondary)', marginBottom: '6px' }}>الفروع</div>
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                                    {matchedBranches.map((b) => (
+                                                        <button
+                                                            key={b.id}
+                                                            type="button"
+                                                            className="quick-search-item"
+                                                            onClick={() => {
+                                                                setSearchTerm(b.name);
+                                                                setFilterCity('all');
+                                                                setActiveTab('branches');
+                                                                setIsQuickSearchOpen(false);
+                                                            }}
+                                                        >
+                                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                                                                <MapPin size={15} color="var(--success)" />
+                                                                <span style={{ fontWeight: 800, fontSize: '13.5px' }}>{b.name}</span>
+                                                                <span style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>{resolveBranchCity(b)}</span>
+                                                            </span>
+                                                            <span style={{ fontSize: '11px', color: b.status === 'مفتوح' ? 'var(--success)' : 'var(--text-secondary)', fontWeight: 700 }}>{b.status}</span>
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {matchedOpCompanies.length > 0 && (
+                                            <div>
+                                                <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--text-secondary)', marginBottom: '6px' }}>الشركات التشغيلية</div>
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                                    {matchedOpCompanies.map((c) => (
+                                                        <button
+                                                            key={c.id}
+                                                            type="button"
+                                                            className="quick-search-item"
+                                                            onClick={() => {
+                                                                setActiveTab('companies-op');
+                                                                setIsQuickSearchOpen(false);
+                                                            }}
+                                                        >
+                                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontWeight: 800, fontSize: '13.5px' }}>
+                                                                <Building2 size={15} color="var(--primary-color)" /> {c.name}
+                                                            </span>
+                                                            <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>{c.branchIds?.length || 0} فرع</span>
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {matchedRequests.length > 0 && (
+                                            <div>
+                                                <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--text-secondary)', marginBottom: '6px' }}>الطلبات</div>
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                                    {matchedRequests.map((r) => (
+                                                        <button
+                                                            key={r.id}
+                                                            type="button"
+                                                            className="quick-search-item"
+                                                            onClick={() => {
+                                                                setRequestSearch(r.plateNumber || r.id);
+                                                                setRequestStatusFilter('all');
+                                                                setActiveTab('requests');
+                                                                setIsQuickSearchOpen(false);
+                                                            }}
+                                                        >
+                                                            <span style={{ fontWeight: 800, fontSize: '13px' }}>#{r.id} • {r.companyName} ({r.plateNumber})</span>
+                                                            <span style={{ fontSize: '11px', color: 'var(--primary-color)' }}>عرض الطلب</span>
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </>
+                                );
+                            })()}
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 };

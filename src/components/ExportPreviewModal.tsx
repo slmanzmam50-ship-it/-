@@ -12,19 +12,21 @@ interface ExportPreviewModalProps {
     onClose: () => void;
     title: string;
     columns: ColumnDef[];
-    data: Record<string, any>[];
+    data: Record<string, unknown>[];
     onExport: (orderedVisibleColumns: ColumnDef[]) => void;
 }
 
 const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({ isOpen, onClose, title, columns, data, onExport }) => {
-    const [orderedColumns, setOrderedColumns] = useState<ColumnDef[]>([]);
-    const [visibleColumnIds, setVisibleColumnIds] = useState<Set<string>>(new Set());
+    const [orderedColumns, setOrderedColumns] = useState<ColumnDef[]>(columns);
+    const [visibleColumnIds, setVisibleColumnIds] = useState<Set<string>>(() => new Set(columns.map(c => c.id)));
 
     useEffect(() => {
-        if (isOpen) {
+        if (!isOpen) return;
+        const t = setTimeout(() => {
             setOrderedColumns(columns);
             setVisibleColumnIds(new Set(columns.map(c => c.id)));
-        }
+        }, 0);
+        return () => clearTimeout(t);
     }, [isOpen, columns]);
 
     if (!isOpen) return null;
@@ -198,7 +200,7 @@ const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({ isOpen, onClose
                                             <tr key={rIdx} style={{ borderBottom: '1px solid var(--border-color)' }}>
                                                 {visibleCols.map(col => (
                                                     <td key={col.id} style={{ padding: '14px 16px', fontSize: '14px', color: 'var(--text-primary)', whiteSpace: 'nowrap', maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                                        {row[col.id] || '-'}
+                                                        {String(row[col.id] ?? '') || '-'}
                                                     </td>
                                                 ))}
                                             </tr>

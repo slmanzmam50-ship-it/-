@@ -6,6 +6,15 @@ interface LocationLoaderProps {
     lang: 'ar' | 'en';
 }
 
+const BLIPS = [
+    { id: 0, top: 24, left: 68, delay: 0.4, dur: 2.1 },
+    { id: 1, top: 72, left: 32, delay: 1.2, dur: 2.6 },
+    { id: 2, top: 38, left: 22, delay: 0.9, dur: 1.9 },
+    { id: 3, top: 64, left: 74, delay: 2.1, dur: 2.4 },
+    { id: 4, top: 18, left: 45, delay: 1.7, dur: 2.8 },
+    { id: 5, top: 78, left: 55, delay: 0.2, dur: 2.2 },
+];
+
 const LocationLoader: React.FC<LocationLoaderProps> = ({ isActive, lang }) => {
     const [render, setRender] = useState(isActive);
     const [textIndex, setTextIndex] = useState(0);
@@ -24,11 +33,17 @@ const LocationLoader: React.FC<LocationLoaderProps> = ({ isActive, lang }) => {
         "Preparing your map 🗺️..."
     ];
 
+    if (isActive && !render) {
+        setRender(true);
+    }
+
     // Handle unmount animation
     useEffect(() => {
-        if (isActive) setRender(true);
-        else {
-            const t = setTimeout(() => setRender(false), 500); // match CSS fade-out dur
+        if (!isActive) {
+            const t = setTimeout(() => {
+                setRender(false);
+                setTextIndex(0);
+            }, 500); // match CSS fade-out dur
             return () => clearTimeout(t);
         }
     }, [isActive]);
@@ -36,7 +51,6 @@ const LocationLoader: React.FC<LocationLoaderProps> = ({ isActive, lang }) => {
     // Cycling text
     useEffect(() => {
         if (!isActive) return;
-        setTextIndex(0);
         const interval = setInterval(() => {
             setTextIndex(prev => (prev + 1) % texts.length);
         }, 2200);
@@ -44,15 +58,6 @@ const LocationLoader: React.FC<LocationLoaderProps> = ({ isActive, lang }) => {
     }, [isActive, texts.length]);
 
     if (!render) return null;
-
-    // Generate random "found" blips
-    const blips = Array.from({ length: 6 }).map((_, i) => ({
-        id: i,
-        top: Math.random() * 80 + 10,  // 10% to 90%
-        left: Math.random() * 80 + 10, // 10% to 90%
-        delay: Math.random() * 3,
-        dur: Math.random() * 2 + 1.5
-    }));
 
     return (
         <div style={{
@@ -99,7 +104,7 @@ const LocationLoader: React.FC<LocationLoaderProps> = ({ isActive, lang }) => {
                 }} />
 
                 {/* Blips (Found branches) */}
-                {blips.map(b => (
+                {BLIPS.map(b => (
                     <div key={b.id} style={{
                         position: 'absolute',
                         top: `${b.top}%`, left: `${b.left}%`,

@@ -1,10 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { Navigate } from 'react-router-dom';
 import { addServiceRequest, subscribeToBranches, updateServiceRequestBranch, validateCompanySession, subscribeToCompany, subscribeToCompanyRequests , deleteServiceRequest} from '../services/storage';
+import { formatAndValidatePlate, guessPlateFormat, buildDriverTicketText } from '../utils/operationsMath';
+import { useBackTrap } from '../hooks/useBackTrap';
+import { useRequestStatusAlerts } from '../hooks/useRequestStatusAlerts';
 import type { CompanyAccount, ServiceRequest, Branch } from '../types';
-import { PlusCircle, ClipboardList, CheckCircle, QrCode, Download, X, Loader2, RefreshCw, AlertTriangle, ArrowLeftRight, Car, Wrench, MapPin, Check, Globe, Search, Flame, Link2, ArrowRight, Share2 , Trash2} from 'lucide-react';
+import { PlusCircle, ClipboardList, CheckCircle, QrCode, Download, X, Loader2, RefreshCw, AlertTriangle, ArrowLeftRight, Car, Wrench, MapPin, Check, Globe, Search, Flame, Link2, ArrowRight, Share2, Trash2, Bell, BellOff } from 'lucide-react';
 import toast from 'react-hot-toast';
 import QRCode from 'qrcode';
+import RequestStepTracker from '../components/RequestStepTracker';
 
 const normalizeArabicSimple = (str: string): string => {
     if (!str) return '';
@@ -41,49 +45,6 @@ const CompanyDashboard: React.FC = () => {
 
     const [pendingRequestData, setPendingRequestData] = useState<{ plateNumber: string; serviceDescription: string; targetBranchIds: string[] } | null>(null);
     const [plateGuess, setPlateGuess] = useState('');
-
-    const formatAndValidatePlate = (input: string): { formatted: string; isValid: boolean } => {
-        const clean = input.replace(/[\s\-\|\\\/,_.]/g, '');
-        const digitsMatch = clean.match(/[0-9\u0660-\u0669]/g) || [];
-        const lettersMatch = clean.match(/[\u0621-\u064Aa-zA-Z]/g) || [];
-        
-        if (digitsMatch.length !== 4 || lettersMatch.length !== 3) {
-            return {
-                formatted: input.trim(),
-                isValid: false
-            };
-        }
-        
-        const arabicToEngMap: Record<string, string> = {
-            '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
-            '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9'
-        };
-        const normalizedDigits = digitsMatch.map(d => arabicToEngMap[d] || d).join('');
-        const formattedLetters = lettersMatch.join(' ');
-        
-        return {
-            formatted: `${formattedLetters} | ${normalizedDigits}`,
-            isValid: true
-        };
-    };
-
-    const guessPlateFormat = (input: string): string => {
-        const clean = input.replace(/[\s\-\|\\\/,_.]/g, '');
-        const digitsMatch = clean.match(/[0-9\u0660-\u0669]/g) || [];
-        const lettersMatch = clean.match(/[\u0621-\u064Aa-zA-Z]/g) || [];
-        
-        const arabicToEngMap: Record<string, string> = {
-            '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
-            '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9'
-        };
-        const normalizedDigits = digitsMatch.map(d => arabicToEngMap[d] || d).join('');
-        const formattedLetters = lettersMatch.join(' ');
-        
-        if (formattedLetters && normalizedDigits) {
-            return `${formattedLetters} | ${normalizedDigits}`;
-        }
-        return input.trim();
-    };
 
     const handlePlateBlur = () => {
         if (!plateNumber.trim()) return;
@@ -206,13 +167,7 @@ const CompanyDashboard: React.FC = () => {
     };
 
     const handleShareRequest = async (request: ServiceRequest) => {
-        const shareUrl = `${window.location.origin}/qr?id=${request.id}`;
-        const shareText = `🚗 *مراكز خدمة سلمان زمام الخالدي | Salman Zmam Al-Khaldi Service Centers* 🚗
-
-الرجاء الضغط على الرابط أدناه لعرض تفاصيل طلب الصيانة والباركود:
-Please click the link below to view your maintenance request details and barcode:
-
-📍 ${shareUrl}`;
+        const shareText = buildDriverTicketText(request, window.location.origin, branches);
 
         if (navigator.share) {
             try {
@@ -307,47 +262,17 @@ Please click the link below to view your maintenance request details and barcode
     stateRef.current = { activeTab, detailedRequest, newlyCreatedRequest, selectedQrRequest, reRouteRequest };
 
     const depth = (activeTab !== null ? 1 : 0) + ((detailedRequest !== null || newlyCreatedRequest !== null || selectedQrRequest !== null || reRouteRequest !== null) ? 1 : 0);
-    const prevDepth = React.useRef(0);
-    const isHardwareBack = React.useRef(false);
-    const ignoreNextPop = React.useRef(false);
-
-    useEffect(() => {
-        if (depth > prevDepth.current) {
-            window.history.pushState({ trap: depth }, '');
-        } else if (depth < prevDepth.current) {
-            if (isHardwareBack.current) {
-                isHardwareBack.current = false;
-            } else {
-                if (window.history.state?.trap) {
-                    ignoreNextPop.current = true;
-                    window.history.go(depth - prevDepth.current);
-                }
-            }
+    useBackTrap(depth, () => {
+        const s = stateRef.current;
+        if (s.detailedRequest || s.newlyCreatedRequest || s.selectedQrRequest || s.reRouteRequest) {
+            setDetailedRequest(null);
+            setNewlyCreatedRequest(null);
+            setSelectedQrRequest(null);
+            setReRouteRequest(null);
+        } else if (s.activeTab) {
+            setActiveTab(null);
         }
-        prevDepth.current = depth;
-    }, [depth]);
-
-    useEffect(() => {
-        const handlePopState = () => {
-            if (ignoreNextPop.current) {
-                ignoreNextPop.current = false;
-                return;
-            }
-            isHardwareBack.current = true;
-            const s = stateRef.current;
-            if (s.detailedRequest || s.newlyCreatedRequest || s.selectedQrRequest || s.reRouteRequest) {
-                setDetailedRequest(null);
-                setNewlyCreatedRequest(null);
-                setSelectedQrRequest(null);
-                setReRouteRequest(null);
-            } else if (s.activeTab) {
-                setActiveTab(null);
-            }
-        };
-
-        window.addEventListener('popstate', handlePopState);
-        return () => window.removeEventListener('popstate', handlePopState);
-    }, []);
+    });
 
 
 
@@ -452,6 +377,7 @@ Please click the link below to view your maintenance request details and barcode
     };
 
     const companyRequests = loggedInCompany ? requests.filter(r => r.companyId === loggedInCompany.id) : [];
+    const { alertsEnabled, permissionState, toggleBrowserAlerts } = useRequestStatusAlerts(companyRequests, 'company');
     const activeRequests = companyRequests.filter(r => r.status === 'active' || r.status === 'transferred');
     const completedRequests = companyRequests.filter(r => r.status === 'completed');
     const rejectedRequests = companyRequests.filter(r => r.status === 'rejected');
@@ -511,15 +437,27 @@ Please click the link below to view your maintenance request details and barcode
                 </div>
             )}
             {/* Top Selector Card */}
-            <div className="glass animate-fade-in" style={{ padding: '24px 32px', borderRadius: '20px', background: 'var(--surface-color)', border: '1px solid var(--border-color)', marginBottom: '24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="glass animate-fade-in" style={{ padding: '20px 22px', borderRadius: '20px', background: 'var(--surface-color)', border: '1px solid var(--border-color)', marginBottom: '24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
                 <div>
-                    <h2 style={{ margin: '0 0 6px', fontSize: '1.5rem', fontWeight: 850, color: 'var(--text-primary)' }}>
+                    <h2 style={{ margin: '0 0 6px', fontSize: '1.4rem', fontWeight: 850, color: 'var(--text-primary)' }}>
                         🏢 لوحة تحكم الشركات B2B
                     </h2>
                     <p style={{ margin: 0, fontSize: '14px', color: 'var(--text-secondary)' }}>
                         مرحباً بك، أنت مسجل الدخول باسم: <strong style={{ color: 'var(--primary-color)', fontWeight: 800 }}>{loggedInCompany.name}</strong>
                     </p>
                 </div>
+                <button
+                    type="button"
+                    onClick={toggleBrowserAlerts}
+                    className={`alerts-pill-btn ${alertsEnabled && permissionState === 'granted' ? 'enabled' : ''}`}
+                >
+                    {alertsEnabled && permissionState === 'granted' ? <Bell size={16} /> : <BellOff size={16} />}
+                    <span>
+                        {permissionState === 'granted'
+                            ? (alertsEnabled ? 'تنبيهات الطلبات مفعّلة' : 'إشعارات النظام مكتومة')
+                            : 'تفعيل تنبيهات الطلبات'}
+                    </span>
+                </button>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
@@ -1650,8 +1588,7 @@ Please click the link below to view your maintenance request details and barcode
 
                         <button
                             onClick={() => {
-                                const shareUrl = `${window.location.origin}/qr?id=${newlyCreatedRequest.id}`;
-                                const shareText = `🚗 *مراكز خدمة سلمان زمام الخالدي | Salman Zmam Al-Khaldi Service Centers* 🚗\n\nالرجاء الضغط على الرابط أدناه لعرض تفاصيل طلب الصيانة والباركود:\nPlease click the link below to view your maintenance request details and barcode:\n\n📍 ${shareUrl}`;
+                                const shareText = buildDriverTicketText(newlyCreatedRequest, window.location.origin, branches);
                                 openWhatsAppShare(shareText);
                             }}
                             style={{
@@ -1775,7 +1712,11 @@ Please click the link below to view your maintenance request details and barcode
                         </button>
 
                         <h3 style={{ margin: '0 0 4px', fontSize: '1.3rem', fontWeight: 900, color: 'var(--text-primary)' }}>📋 تفاصيل طلب الخدمة</h3>
-                        <p style={{ margin: '0 0 20px', fontSize: '12.5px', color: 'var(--text-secondary)' }}>رقم المعرف الفريد للطلب: #{detailedRequest.id}</p>
+                        <p style={{ margin: '0 0 14px', fontSize: '12.5px', color: 'var(--text-secondary)' }}>رقم المعرف الفريد للطلب: #{detailedRequest.id}</p>
+
+                        <div style={{ marginBottom: '16px' }}>
+                            <RequestStepTracker request={detailedRequest} lang="ar" />
+                        </div>
 
                         <div style={{
                             background: 'var(--bg-color)',
@@ -1966,7 +1907,7 @@ Please click the link below to view your maintenance request details and barcode
                                             await deleteServiceRequest(detailedRequest.id);
                                             toast.success('تم حذف الطلب بنجاح');
                                             setDetailedRequest(null);
-                                        } catch(err) {
+                                        } catch {
                                             toast.error('حدث خطأ أثناء الحذف');
                                         }
                                     }

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Activity, Download } from 'lucide-react';
 import type { WorkerOperation, Worker } from '../types';
 import { subscribeToWorkerOperations, subscribeToWorkers } from '../services/storage';
-import * as XLSX from 'xlsx';
+import { calculateOperationsSummary } from '../utils/operationsMath';
 import toast from 'react-hot-toast';
 import SafeView from './SafeView';
 import ReconciliationModal from './ReconciliationModal';
@@ -27,7 +27,7 @@ const SupervisorBranchView: React.FC<Props> = ({ branchId }) => {
     useEffect(() => {
         const unsub = subscribeToWorkers(allWorkers => {
             setWorkers(allWorkers.filter(w => w.branchId === branchId));
-        });
+        }, branchId);
         return () => unsub();
     }, [branchId]);
 
@@ -57,7 +57,8 @@ const SupervisorBranchView: React.FC<Props> = ({ branchId }) => {
         return () => unsub();
     }, [dateFilter, customDate, branchId]);
 
-    const handleExportExcel = () => {
+    const handleExportExcel = async () => {
+        const XLSX = await import('xlsx');
         const wb = XLSX.utils.book_new();
         const data = filteredOperations.map(op => ({
             'التاريخ': new Date(op.createdAt).toLocaleDateString('ar-SA'),
@@ -69,7 +70,7 @@ const SupervisorBranchView: React.FC<Props> = ({ branchId }) => {
             'السبب (للخرج)': op.expenseReason || '-',
             'طريقة الدفع': op.paymentMethod === 'cash' ? 'كاش' : (op.paymentMethod === 'credit' ? 'آجل' : 'شبكة'),
         }));
-        
+
         const ws = XLSX.utils.json_to_sheet(data);
         XLSX.utils.book_append_sheet(wb, ws, 'العمليات');
         XLSX.writeFile(wb, `عمليات_الفرع_${new Date().toLocaleDateString()}.xlsx`);
@@ -84,15 +85,16 @@ const SupervisorBranchView: React.FC<Props> = ({ branchId }) => {
         return true;
     });
 
-    const totalIncome = filteredOperations.reduce((sum, op) => sum + (op.isCashLoan ? 0 : (op.price || 0)), 0);
-    const totalNormalExpenses = filteredOperations.reduce((sum, op) => sum + (!op.isCashLoan ? ((op.expenseAmount || 0) + (op.tipAmount || 0)) : 0), 0);
-    const totalCashLoans = filteredOperations.reduce((sum, op) => sum + (op.isCashLoan ? (op.expenseAmount || 0) : 0), 0);
-    const totalExpenses = totalNormalExpenses + totalCashLoans;
-    const totalNetwork = filteredOperations.reduce((sum, op) => sum + (op.paymentMethod === 'network' && !op.isCashLoan ? (op.price || 0) : 0), 0);
-    const totalCredit = filteredOperations.reduce((sum, op) => sum + (op.paymentMethod === 'credit' && op.hasInvoice && !op.isCashLoan ? (op.price || 0) : 0), 0);
-    const totalWorkerDebt = filteredOperations.reduce((sum, op) => sum + (op.paymentMethod === 'credit' && !op.hasInvoice && !op.isCashLoan ? (op.price || 0) : 0), 0);
-    const totalCashSales = filteredOperations.reduce((sum, op) => sum + (op.paymentMethod === 'cash' && !op.isCashLoan ? (op.price || 0) : 0), 0);
-    const expectedCash = totalIncome - totalNetwork - totalCredit - totalWorkerDebt - totalExpenses;
+    const {
+        totalIncome,
+        totalNormalExpenses,
+        totalCashLoans,
+        totalNetwork,
+        totalCredit,
+        totalWorkerDebt,
+        totalCashSales,
+        expectedCash,
+    } = calculateOperationsSummary(filteredOperations);
 
 
 
@@ -109,18 +111,18 @@ const SupervisorBranchView: React.FC<Props> = ({ branchId }) => {
                             <option value="all">كل العمال بالفرع</option>
                             {workers.map(w => <option key={w.id} value={w.id}>{w.name} {!w.isActive && '(مؤرشف)'}</option>)}
                         </select>
-                        <select value={paymentFilter} onChange={e => setPaymentFilter(e.target.value as any)} style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none' }}>
+                        <select value={paymentFilter} onChange={e => setPaymentFilter(e.target.value as 'all' | 'cash' | 'network' | 'credit')} style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none' }}>
                             <option value="all">الكل (طرق الدفع)</option>
                             <option value="cash">كاش فقط</option>
                             <option value="network">شبكة فقط</option>
                             <option value="credit">آجل فقط</option>
                         </select>
-                        <select value={invoiceFilter} onChange={e => setInvoiceFilter(e.target.value as any)} style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none' }}>
+                        <select value={invoiceFilter} onChange={e => setInvoiceFilter(e.target.value as 'all' | 'with_invoice' | 'without_invoice')} style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none' }}>
                             <option value="all">الكل (الفواتير)</option>
                             <option value="with_invoice">بفاتورة فقط</option>
                             <option value="without_invoice">بدون فاتورة فقط</option>
                         </select>
-                        <select value={dateFilter} onChange={e => setDateFilter(e.target.value as any)} style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none' }}>
+                        <select value={dateFilter} onChange={e => setDateFilter(e.target.value as 'today' | 'yesterday' | 'week' | 'month' | 'all' | 'custom')} style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border-color)', outline: 'none' }}>
                             <option value="today">اليوم</option>
                             <option value="yesterday">الأمس</option>
                             <option value="week">آخر أسبوع</option>
@@ -290,7 +292,7 @@ const SupervisorBranchView: React.FC<Props> = ({ branchId }) => {
                     branchId={branchId}
                     workerId={workerFilter}
                     workerName={workerFilter === 'all' ? 'جميع العمال' : workers.find(w => w.id === workerFilter)?.name || ''}
-                    dateLabel={dateFilter === 'custom' ? customDate : (dateFilter === 'today' ? new Date().toLocaleDateString('en-GB') : (dateFilter === 'yesterday' ? new Date(Date.now() - 86400000).toLocaleDateString('en-GB') : 'الفترة المحددة'))}
+                    dateLabel={dateFilter === 'custom' ? customDate : (dateFilter === 'today' ? new Date().toLocaleDateString('en-GB') : (dateFilter === 'yesterday' ? (() => { const d = new Date(); d.setDate(d.getDate() - 1); return d.toLocaleDateString('en-GB'); })() : 'الفترة المحددة'))}
                     operations={filteredOperations}
                     actualCash={actualCash}
                     actualNetwork={actualNetwork}

@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import QRCode from 'qrcode';
-import { subscribeToServiceRequests, subscribeToBranches } from '../services/storage';
+import { subscribeToServiceRequest, subscribeToBranches } from '../services/storage';
 import type { ServiceRequest, Branch } from '../types';
-import { ShieldCheck, Globe, MapPin } from 'lucide-react';
+import { ShieldCheck, Globe, MapPin, Share2, Navigation } from 'lucide-react';
+import RequestStepTracker from '../components/RequestStepTracker';
+import { buildDriverTicketText } from '../utils/operationsMath';
 
 const translations = {
     ar: {
@@ -57,22 +59,22 @@ const QrView: React.FC = () => {
                 .then(url => setQrUrl(url))
                 .catch(err => console.error(err));
 
-            // Fetch request details
-            const unsubReqs = subscribeToServiceRequests((reqs) => {
-                const found = reqs.find(r => r.id === requestId);
-                if (found) {
-                    setRequest(found);
-                }
+            // Fetch single request details directly by ID
+            const unsubReq = subscribeToServiceRequest(requestId, (found) => {
+                setRequest(found);
                 setLoading(false);
             });
             
             return () => {
                 unsubBranches();
-                unsubReqs();
+                unsubReq();
             };
         } else {
-            setLoading(false);
-            return () => unsubBranches();
+            const timer = setTimeout(() => setLoading(false), 0);
+            return () => {
+                clearTimeout(timer);
+                unsubBranches();
+            };
         }
     }, [requestId]);
 
@@ -169,11 +171,17 @@ const QrView: React.FC = () => {
                     {qrUrl && <img src={qrUrl} alt="QR Code" style={{ width: '240px', height: '240px', display: 'block' }} />}
                 </div>
 
+                {request && (
+                    <div style={{ marginBottom: '16px' }}>
+                        <RequestStepTracker request={request} lang={lang} />
+                    </div>
+                )}
+
                 <div style={{
                     background: 'var(--bg-color)',
                     borderRadius: '16px',
                     padding: '16px',
-                    marginBottom: '24px',
+                    marginBottom: '18px',
                     border: '1px solid var(--border-color)',
                     textAlign: lang === 'ar' ? 'right' : 'left',
                     display: 'flex',
@@ -206,34 +214,138 @@ const QrView: React.FC = () => {
                     )}
                 </div>
 
-                <a
-                    href={`/map?request=${requestId}&lang=${lang}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: '8px',
-                        width: '100%',
-                        background: 'linear-gradient(135deg, var(--primary-color) 0%, var(--primary-hover) 100%)',
-                        color: 'white',
-                        border: 'none',
-                        padding: '14px 18px',
-                        borderRadius: '16px',
-                        fontWeight: 850,
-                        fontSize: '15px',
-                        cursor: 'pointer',
-                        textDecoration: 'none',
-                        boxShadow: '0 8px 24px rgba(59, 130, 246, 0.35)',
-                        marginBottom: '20px',
-                        boxSizing: 'border-box'
-                    }}
-                    className="hover-scale tap-effect"
-                >
-                    <MapPin size={18} />
-                    {lang === 'ar' ? '📍 الذهاب إلى الخريطة لتوجيه الفروع' : '📍 Go to Map & View Directions'}
-                </a>
+                {request && (() => {
+                    const targetBranches = request.targetBranchIds?.includes('all')
+                        ? branches.slice(0, 3)
+                        : request.targetBranchIds
+                            ?.map(id => branches.find(b => b.id === id))
+                            .filter((b): b is Branch => Boolean(b))
+                            .slice(0, 3) || [];
+
+                    if (targetBranches.length === 0) return null;
+
+                    return (
+                        <div style={{
+                            marginBottom: '18px',
+                            textAlign: lang === 'ar' ? 'right' : 'left',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '8px'
+                        }}>
+                            <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-secondary)' }}>
+                                {lang === 'ar' ? 'فروع مقترحة للتوجه السريع:' : 'Suggested Branches:'}
+                            </div>
+                            {targetBranches.map(b => (
+                                <div
+                                    key={b.id}
+                                    style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: '8px',
+                                        padding: '9px 12px',
+                                        borderRadius: '12px',
+                                        background: 'var(--bg-color)',
+                                        border: '1px solid var(--border-color)'
+                                    }}
+                                >
+                                    <div style={{ minWidth: 0, flex: 1 }}>
+                                        <div style={{ fontWeight: 800, fontSize: '13px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{b.name}</div>
+                                        <div style={{ fontSize: '11px', color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{b.address}</div>
+                                    </div>
+                                    <a
+                                        href={`https://www.google.com/maps/dir/?api=1&destination=${b.latitude},${b.longitude}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        style={{
+                                            background: 'var(--grad-primary)',
+                                            color: '#ffffff',
+                                            textDecoration: 'none',
+                                            padding: '6px 10px',
+                                            borderRadius: '9px',
+                                            fontSize: '11.5px',
+                                            fontWeight: 800,
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '4px',
+                                            flexShrink: 0
+                                        }}
+                                    >
+                                        <Navigation size={12} /> {lang === 'ar' ? 'اتجاه' : 'Go'}
+                                    </a>
+                                </div>
+                            ))}
+                        </div>
+                    );
+                })()}
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '18px' }}>
+                    <a
+                        href={`/map?request=${requestId}&lang=${lang}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '8px',
+                            width: '100%',
+                            background: 'linear-gradient(135deg, var(--primary-color) 0%, var(--primary-hover) 100%)',
+                            color: 'white',
+                            border: 'none',
+                            padding: '13px 18px',
+                            borderRadius: '14px',
+                            fontWeight: 850,
+                            fontSize: '14.5px',
+                            cursor: 'pointer',
+                            textDecoration: 'none',
+                            boxShadow: '0 8px 24px rgba(59, 130, 246, 0.3)',
+                            boxSizing: 'border-box'
+                        }}
+                        className="hover-scale tap-effect"
+                    >
+                        <MapPin size={18} />
+                        {lang === 'ar' ? '📍 الذهاب إلى الخريطة لتوجيه الفروع' : '📍 Go to Map & View Directions'}
+                    </a>
+
+                    {request && (
+                        <button
+                            type="button"
+                            onClick={async () => {
+                                const text = buildDriverTicketText(request, window.location.origin, branches);
+                                if (navigator.share) {
+                                    try {
+                                        await navigator.share({ title: `${t.title} #${request.id}`, text });
+                                        return;
+                                    } catch {
+                                        // fallback
+                                    }
+                                }
+                                window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank');
+                            }}
+                            style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '8px',
+                                width: '100%',
+                                background: 'linear-gradient(135deg, #22c55e 0%, #16a34a 100%)',
+                                color: 'white',
+                                border: 'none',
+                                padding: '12px 16px',
+                                borderRadius: '14px',
+                                fontWeight: 800,
+                                fontSize: '14px',
+                                cursor: 'pointer',
+                                boxSizing: 'border-box'
+                            }}
+                            className="hover-scale tap-effect"
+                        >
+                            <Share2 size={16} />
+                            {lang === 'ar' ? 'مشاركة التذكرة عبر واتساب' : 'Share Ticket via WhatsApp'}
+                        </button>
+                    )}
+                </div>
 
                 <div style={{ fontSize: '11px', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '6px', justifyContent: 'center' }}>
                     <ShieldCheck size={14} color="var(--success)" />

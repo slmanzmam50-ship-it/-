@@ -1,12 +1,7 @@
+import { applyCorsHeaders, safeFetchWithRedirects } from './_security.js';
+
 export default async function handler(req, res) {
-    // Enable CORS for development
-    res.setHeader('Access-Control-Allow-Credentials', true);
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
-    res.setHeader(
-        'Access-Control-Allow-Headers',
-        'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version'
-    );
+    applyCorsHeaders(res, 'GET,OPTIONS');
 
     if (req.method === 'OPTIONS') {
         res.status(200).end();
@@ -14,13 +9,13 @@ export default async function handler(req, res) {
     }
 
     const { url } = req.query;
-    if (!url) {
-        return res.status(400).json({ error: "Missing url parameter" });
+    if (!url || typeof url !== 'string' || url.length > 2048) {
+        return res.status(400).json({ error: 'Missing or invalid url parameter' });
     }
 
     try {
         const decodedUrl = decodeURIComponent(url);
-        const response = await fetch(decodedUrl, {
+        const { response } = await safeFetchWithRedirects(decodedUrl, {
             headers: {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
@@ -33,7 +28,7 @@ export default async function handler(req, res) {
         }
 
         const contentType = response.headers.get('content-type') || '';
-        
+
         if (contentType.startsWith('image/')) {
             const buffer = await response.arrayBuffer();
             res.setHeader('Content-Type', contentType);
@@ -45,7 +40,8 @@ export default async function handler(req, res) {
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         return res.send(text);
     } catch (e) {
-        console.error("Proxy error:", e);
-        return res.status(500).json({ error: e.message });
+        const status = e.message === 'Blocked or invalid target URL' ? 403 : 500;
+        console.error('Proxy error:', e);
+        return res.status(status).json({ error: e.message });
     }
 }

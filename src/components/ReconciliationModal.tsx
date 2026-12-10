@@ -1,8 +1,8 @@
 import React, { useRef, useState } from 'react';
-import html2canvas from 'html2canvas';
 import toast from 'react-hot-toast';
 import { Save, X } from 'lucide-react';
 import { saveReconciliation } from '../services/storage';
+import { calculateOperationsSummary } from '../utils/operationsMath';
 import type { WorkerOperation } from '../types';
 
 interface Props {
@@ -22,21 +22,18 @@ const ReconciliationModal: React.FC<Props> = ({ branchId, workerId, workerName, 
     const tableRef = useRef<HTMLDivElement>(null);
     const [isSaving, setIsSaving] = useState(false);
 
-    // Calculations
-    const totalIncome = operations.reduce((sum, op) => sum + (op.isCashLoan ? 0 : (op.price || 0)), 0);
-    
-    // Split total income into invoice vs no invoice
-    const totalWithInvoice = operations.reduce((sum, op) => sum + (op.hasInvoice && !op.isCashLoan ? (op.price || 0) : 0), 0);
-    const totalWithoutInvoice = operations.reduce((sum, op) => sum + (!op.hasInvoice && !op.isCashLoan ? (op.price || 0) : 0), 0);
-    
-
-    const cashSales = operations.reduce((sum, op) => sum + (op.paymentMethod === 'cash' && !op.isCashLoan ? (op.price || 0) : 0), 0);
-    const creditSales = operations.reduce((sum, op) => sum + (op.paymentMethod === 'credit' && op.hasInvoice && !op.isCashLoan ? (op.price || 0) : 0), 0);
-    const workerDebt = operations.reduce((sum, op) => sum + (op.paymentMethod === 'credit' && !op.hasInvoice && !op.isCashLoan ? (op.price || 0) : 0), 0);
-    const totalCredit = creditSales + workerDebt;
+    const {
+        totalIncome,
+        totalWithInvoice,
+        totalWithoutInvoice,
+        totalCashSales: cashSales,
+        totalCredit: creditSales,
+        totalWorkerDebt,
+    } = calculateOperationsSummary(operations);
+    const totalCredit = creditSales + totalWorkerDebt;
 
     const expensesList = operations.filter(op => (op.expenseAmount || 0) > 0 || (op.tipAmount || 0) > 0).map(op => {
-        let lines = [];
+        const lines = [];
         if ((op.expenseAmount || 0) > 0) lines.push({ reason: op.expenseReason || 'بدون سبب', amount: op.expenseAmount || 0, hasInvoice: op.hasInvoice, workerName: op.workerName });
         if ((op.tipAmount || 0) > 0) lines.push({ reason: 'خصم/بخشيش (' + op.serviceType + ')', amount: op.tipAmount || 0, hasInvoice: false, workerName: op.workerName });
         return lines;
@@ -101,6 +98,7 @@ const ReconciliationModal: React.FC<Props> = ({ branchId, workerId, workerName, 
                 modalParent.style.maxHeight = 'none';
             }
 
+            const { default: html2canvas } = await import('html2canvas');
             const canvas = await html2canvas(tableRef.current, { 
                 scale: 2, 
                 backgroundColor: '#ffffff', 
@@ -129,8 +127,8 @@ const ReconciliationModal: React.FC<Props> = ({ branchId, workerId, workerName, 
                             text: 'مطابقة الجرد - ' + dateLabel
                         });
                         toast.success('تمت المشاركة بنجاح');
-                    } catch (err: any) {
-                        if (err.name !== 'AbortError') {
+                    } catch (err: unknown) {
+                        if (!(err instanceof Error && err.name === 'AbortError')) {
                             downloadImage(canvas, dateLabel);
                         }
                     }

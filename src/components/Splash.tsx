@@ -31,25 +31,20 @@ const Splash: React.FC<{ onComplete: () => void }> = ({ onComplete }) => {
 
     // Number of branches
     const branchCount = cities.length - 1;
-    // Delay between each branch firing
-    const staggerTime = 120; // 120ms between each flight path
-    // Time it takes for a flight path curve to draw
-    const flightDuration = 400; // 400ms duration per line
-    
-    // Total animation time = startDelay + (branchCount * staggerTime) + flightDuration
-    // Extracted end time = 200 + (16 * 120) + 400 = 2520ms
-    // The user wants < 0.25s pause after the last branch lands. 2520ms + 200ms = 2720ms.
+    // Snappier timing (~1.4s total) + tap-to-skip support
+    const staggerTime = 60;
+    const flightDuration = 280;
 
     useEffect(() => {
-        const t1 = setTimeout(() => setPhase(1), 50);   
-        const t2 = setTimeout(() => setPhase(2), 200);  
-        
-        const fadeOutTime = 200 + (branchCount * staggerTime) + flightDuration + 150; // Very short pause
-        const unmountTime = fadeOutTime + 500; // Allow 0.5s for opacity fade transition
+        const t1 = setTimeout(() => setPhase(1), 40);
+        const t2 = setTimeout(() => setPhase(2), 140);
 
-        const t3 = setTimeout(() => setPhase(3), fadeOutTime); 
+        const fadeOutTime = 140 + (branchCount * staggerTime) + flightDuration + 120;
+        const unmountTime = fadeOutTime + 350;
+
+        const t3 = setTimeout(() => setPhase(3), fadeOutTime);
         const t4 = setTimeout(() => onComplete(), unmountTime);
-        
+
         return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); clearTimeout(t4); };
     }, [onComplete, branchCount]);
 
@@ -57,14 +52,40 @@ const Splash: React.FC<{ onComplete: () => void }> = ({ onComplete }) => {
     const branches = cities.filter(c => !c.isHQ);
 
     return (
-        <div style={{
-            position: 'fixed', inset: 0, zIndex: 99999,
-            backgroundColor: '#050a15',
-            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-            overflow: 'hidden',
-            opacity: phase === 3 ? 0 : 1,
-            transition: 'opacity 0.5s ease-in-out',
-        }}>
+        <div
+            onClick={onComplete}
+            style={{
+                position: 'fixed', inset: 0, zIndex: 99999,
+                backgroundColor: '#050a15',
+                display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+                overflow: 'hidden',
+                cursor: 'pointer',
+                opacity: phase === 3 ? 0 : 1,
+                transition: 'opacity 0.35s ease-in-out',
+            }}
+        >
+            <button
+                type="button"
+                onClick={(e) => {
+                    e.stopPropagation();
+                    onComplete();
+                }}
+                style={{
+                    position: 'absolute',
+                    top: 'max(16px, env(safe-area-inset-top))',
+                    left: '16px',
+                    zIndex: 30,
+                    background: 'rgba(255,255,255,0.1)',
+                    border: '1px solid rgba(255,255,255,0.18)',
+                    color: '#e2e8f0',
+                    borderRadius: '999px',
+                    padding: '6px 14px',
+                    fontSize: '12px',
+                    fontWeight: 700
+                }}
+            >
+                تخطي
+            </button>
             {/* Pulsing Aura */}
             <div style={{
                 position: 'absolute', width: '90vw', height: '90vw',
@@ -126,7 +147,7 @@ const Splash: React.FC<{ onComplete: () => void }> = ({ onComplete }) => {
                         const midX = (hq.x + c.x) / 2;
                         const midY = (hq.y + c.y) / 2;
                         // Push the control point "up" (lower Y value) to make an arc
-                        const curveFactor = 15 + Math.random() * 10;
+                        const curveFactor = 15 + ((i * 7) % 10);
                         const cx = midX;
                         const cy = midY - curveFactor;
 

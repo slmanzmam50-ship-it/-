@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { subscribeToCompanies, subscribeToServiceRequests } from '../services/storage';
+import { subscribeToCompanies, subscribeToAllCompanyRequests } from '../services/storage';
+import { getServiceRequestStatusInfo } from '../utils/operationsMath';
 import type { CompanyAccount, ServiceRequest } from '../types';
 import { Search, FileDown, ArrowRight, FileText, AlertCircle, Clock, CheckCircle2 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { utils, writeFile } from 'xlsx';
 
 const CompanyInvoices: React.FC = () => {
     const { companyId } = useParams<{ companyId: string }>();
@@ -13,7 +13,7 @@ const CompanyInvoices: React.FC = () => {
     const [company, setCompany] = useState<CompanyAccount | null>(null);
     const [requests, setRequests] = useState<ServiceRequest[]>([]);
     const [searchQuery, setSearchQuery] = useState('');
-    const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'completed'>('all');
+    const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'completed' | 'partial' | 'rejected' | 'transferred'>('all');
     const [isLoading, setIsLoading] = useState(true);
 
     useEffect(() => {
@@ -21,17 +21,22 @@ const CompanyInvoices: React.FC = () => {
             const found = companies.find(c => c.id === companyId);
             setCompany(found || null);
         });
-        const unsubRequests = subscribeToServiceRequests((allRequests) => {
-            setRequests(allRequests);
-            setIsLoading(false);
-        });
+        const unsubRequests = companyId
+            ? subscribeToAllCompanyRequests(companyId, (companyReqs) => {
+                  setRequests(companyReqs);
+                  setIsLoading(false);
+              })
+            : (() => {
+                  setIsLoading(false);
+                  return () => {};
+              })();
         return () => {
             unsubCompanies();
             unsubRequests();
         };
     }, [companyId]);
 
-    const companyRequests = requests.filter(r => r.companyId === companyId);
+    const companyRequests = requests;
     const filtered = companyRequests.filter(r => {
         const matchesQuery =
             r.plateNumber.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -43,18 +48,19 @@ const CompanyInvoices: React.FC = () => {
     const activeCount = companyRequests.filter(r => r.status === 'active').length;
     const completedCount = companyRequests.filter(r => r.status === 'completed').length;
 
-    const handleExportExcel = () => {
+    const handleExportExcel = async () => {
         if (!company) return;
         const data = filtered.map(r => ({
             'رقم الطلب': r.id,
             'رقم اللوحة': r.plateNumber,
             'الخدمة المطلوبة': r.serviceDescription,
-            'الحالة': r.status === 'active' ? 'نشط (قيد الانتظار)' : 'مكتمل ومستلم',
+            'الحالة': getServiceRequestStatusInfo(r.status).detailedLabel,
             'تاريخ الإنشاء': new Date(r.createdAt).toLocaleString('ar-SA'),
             'تاريخ التنفيذ': r.completedAt ? new Date(r.completedAt).toLocaleString('ar-SA') : '-',
             'الفرع المنفذ': r.branchName || '-'
         }));
 
+        const { utils, writeFile } = await import('xlsx');
         const ws = utils.json_to_sheet(data);
         const wb = utils.book_new();
         utils.book_append_sheet(wb, ws, 'الفواتير');
@@ -217,16 +223,6 @@ const CompanyInvoices: React.FC = () => {
             boxShadow: 'var(--shadow-sm)',
             background: 'var(--surface-color)',
         },
-        badge: (isActive: boolean) => ({
-            background: isActive ? 'rgba(245, 158, 11, 0.12)' : 'rgba(16, 185, 129, 0.12)',
-            color: isActive ? '#f59e0b' : 'var(--success)',
-            padding: '4px 10px',
-            borderRadius: '6px',
-            fontSize: '0.72rem',
-            fontWeight: 800,
-            whiteSpace: 'nowrap' as const,
-            display: 'inline-block',
-        }),
     };
 
     if (!company && !isLoading) {
@@ -317,12 +313,15 @@ const CompanyInvoices: React.FC = () => {
                 </div>
                 <select
                     value={statusFilter}
-                    onChange={(e) => setStatusFilter(e.target.value as any)}
+                    onChange={(e) => setStatusFilter(e.target.value as 'all' | 'active' | 'completed' | 'partial' | 'rejected' | 'transferred')}
                     style={styles.selectFilter}
                 >
                     <option value="all">كل الحالات</option>
                     <option value="active">نشطة (قيد الانتظار)</option>
                     <option value="completed">مكتملة ومستلمة</option>
+                    <option value="partial">خدمات ناقصة</option>
+                    <option value="transferred">محولة للفروع</option>
+                    <option value="rejected">مرفوضة</option>
                 </select>
                 <button onClick={handleExportExcel} style={styles.exportBtn}>
                     <FileDown size={16} />
@@ -335,8 +334,8 @@ const CompanyInvoices: React.FC = () => {
                 عرض {filtered.length} من {companyRequests.length} طلب
             </div>
 
-            {/* Table */}
-            <div style={styles.tableWrapper}>
+            {/* Table (Desktop) */}
+            <div className="desktop-table-only" style={styles.tableWrapper}>
                 <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
                     <table className="admin-table">
                         <thead>
@@ -379,9 +378,23 @@ const CompanyInvoices: React.FC = () => {
                                         <td style={{ fontWeight: 700 }}>{r.plateNumber}</td>
                                         <td style={{ fontSize: '13px', maxWidth: '240px', whiteSpace: 'normal', lineHeight: 1.5 }}>{r.serviceDescription}</td>
                                         <td>
-                                            <span style={styles.badge(r.status === 'active')}>
-                                                {r.status === 'active' ? 'قيد الانتظار' : 'منفذ ومستلم'}
-                                            </span>
+                                            {(() => {
+                                                const info = getServiceRequestStatusInfo(r.status);
+                                                return (
+                                                    <span style={{
+                                                        background: info.bgRgba,
+                                                        color: info.color,
+                                                        padding: '4px 10px',
+                                                        borderRadius: '6px',
+                                                        fontSize: '0.72rem',
+                                                        fontWeight: 800,
+                                                        whiteSpace: 'nowrap',
+                                                        display: 'inline-block',
+                                                    }}>
+                                                        {info.detailedLabel}
+                                                    </span>
+                                                );
+                                            })()}
                                         </td>
                                         <td style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
                                             {new Date(r.createdAt).toLocaleString('ar-SA')}
@@ -396,6 +409,71 @@ const CompanyInvoices: React.FC = () => {
                         </tbody>
                     </table>
                 </div>
+            </div>
+
+            {/* Cards View (Mobile) */}
+            <div className="mobile-cards-list">
+                {isLoading ? (
+                    [1, 2, 3].map(i => (
+                        <div key={i} className="mobile-data-card">
+                            <div className="skeleton skeleton-title" style={{ width: '55%' }}></div>
+                            <div className="skeleton skeleton-text" style={{ width: '85%' }}></div>
+                        </div>
+                    ))
+                ) : filtered.length === 0 ? (
+                    <div className="mobile-data-card" style={{ textAlign: 'center', padding: '2rem', alignItems: 'center' }}>
+                        <AlertCircle size={32} color="var(--text-secondary)" style={{ opacity: 0.35 }} />
+                        <span style={{ color: 'var(--text-secondary)', fontWeight: 600, fontSize: '0.9rem' }}>
+                            لا توجد فواتير مطابقة للبحث
+                        </span>
+                    </div>
+                ) : (
+                    filtered.map(r => {
+                        const info = getServiceRequestStatusInfo(r.status);
+                        return (
+                            <div key={r.id} className="mobile-data-card animate-fade-in">
+                                <div className="mobile-card-header">
+                                    <div>
+                                        <div style={{ fontWeight: 900, fontSize: '15px', color: 'var(--primary-color)' }}>#{r.id}</div>
+                                        <div style={{ fontWeight: 800, fontSize: '14px', marginTop: '2px' }}>{r.plateNumber}</div>
+                                    </div>
+                                    <span style={{
+                                        background: info.bgRgba,
+                                        color: info.color,
+                                        padding: '4px 10px',
+                                        borderRadius: '8px',
+                                        fontSize: '11.5px',
+                                        fontWeight: 800,
+                                        whiteSpace: 'nowrap',
+                                    }}>
+                                        {info.detailedLabel}
+                                    </span>
+                                </div>
+                                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)', lineHeight: 1.45 }}>
+                                    {r.serviceDescription}
+                                </div>
+                                <div className="mobile-card-row">
+                                    <span className="mobile-card-label">الفرع المنفذ</span>
+                                    <span className="mobile-card-val">{r.branchName || '—'}</span>
+                                </div>
+                                <div className="mobile-card-row">
+                                    <span className="mobile-card-label">تاريخ الإنشاء</span>
+                                    <span className="mobile-card-val" style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+                                        {new Date(r.createdAt).toLocaleString('ar-SA')}
+                                    </span>
+                                </div>
+                                {r.completedAt && (
+                                    <div className="mobile-card-row">
+                                        <span className="mobile-card-label">تاريخ التنفيذ</span>
+                                        <span className="mobile-card-val" style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+                                            {new Date(r.completedAt).toLocaleString('ar-SA')}
+                                        </span>
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })
+                )}
             </div>
         </div>
     );

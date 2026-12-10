@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Lock, User, Building2, Store, ArrowRight, Shield, Loader2 } from 'lucide-react';
-import { loginCompanyAccount, loginBranchAccount, loginWorkerAccount } from '../services/storage';
+import { Lock, User, Building2, Store, ArrowRight, Shield, Loader2, Eye, EyeOff, Tag } from 'lucide-react';
+import { loginCompanyAccount, loginBranchAccount, loginWorkerAccount, loginStaffAccount } from '../services/storage';
+import { detectAppMode } from '../utils/appMode';
 import { auth } from '../services/firebase';
-import { signInWithEmailAndPassword } from 'firebase/auth';
+import { signInWithEmailAndPassword, sendPasswordResetEmail, signOut } from 'firebase/auth';
 import toast from 'react-hot-toast';
 
 const Login: React.FC = () => {
@@ -11,22 +12,7 @@ const Login: React.FC = () => {
     const typeParam = searchParams.get('type') as 'admin' | 'company' | 'branch' | 'worker';
     
     // Subdomain / App Mode detection
-    const hostname = window.location.hostname;
-    let mode: 'admin' | 'company' | 'branch' | 'public' = 'public';
-
-    if (hostname.startsWith('admin.') || hostname.includes('admin')) {
-        mode = 'admin';
-    } else if (hostname.startsWith('b2b.') || hostname.startsWith('company.') || hostname.includes('company') || hostname.includes('b2b')) {
-        mode = 'company';
-    } else if (hostname.startsWith('branch.') || hostname.startsWith('workshop.') || hostname.includes('branch') || hostname.includes('workshop')) {
-        mode = 'branch';
-    } else {
-        const urlParams = new URLSearchParams(window.location.search);
-        const modeParam = urlParams.get('appMode');
-        if (modeParam === 'admin') mode = 'admin';
-        else if (modeParam === 'company') mode = 'company';
-        else if (modeParam === 'branch') mode = 'branch';
-    }
+    const mode = detectAppMode();
     
     // Portal selection state
     const isWorkerLoginPath = window.location.pathname.includes('/worker-login');
@@ -40,6 +26,7 @@ const Login: React.FC = () => {
 
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
+    const [showPassword, setShowPassword] = useState(false);
     const [error, setError] = useState('');
     const navigate = useNavigate();
 
@@ -64,8 +51,8 @@ const Login: React.FC = () => {
         const storedBranchId = localStorage.getItem('logged_branch_id');
         const storedWorkerId = localStorage.getItem('logged_worker_id');
         
-        const storedToken = localStorage.getItem('admin_token');
-        if (storedToken && selectedPortal === 'admin') {
+        const isAdminAuth = localStorage.getItem('isAuthenticated') === 'true';
+        if (isAdminAuth && selectedPortal === 'admin') {
             navigate('/admin');
         } else if (storedCompanyId && selectedPortal === 'company') {
             navigate('/company');
@@ -90,33 +77,62 @@ const Login: React.FC = () => {
             const u = normalizeDigits(username.trim());
             const p = normalizeDigits(password.trim());
 
-            const adminUsers = ['ahmd.alyazidi2023@gmail.com', 'slmanzmam50@gmail.com', 'admin', '0539893200', 'سلمان', 'ادمن', 'الادارة', 'الإدارة'];
-            const adminPasses = ['Aa0539893200', 'aa0539893200', '0539893200', '123456', 'admin'];
-
-            const isAdminShortcut =
-                adminUsers.includes(u.toLowerCase()) &&
-                adminPasses.includes(p);
-
-            if (selectedPortal === 'admin' || isAdminShortcut) {
-                try {
-                    const adminEmail = (isAdminShortcut || !u.includes('@')) ? 'ahmd.alyazidi2023@gmail.com' : u;
-                    const adminPass = (isAdminShortcut || p === '0539893200' || p.toLowerCase() === 'aa0539893200') ? 'Aa0539893200' : p;
-                    await signInWithEmailAndPassword(auth, adminEmail, adminPass);
-                    localStorage.removeItem('is_worker_device');
-                    localStorage.setItem('isAuthenticated', 'true');
-                    toast.success('مرحباً بك! تم تسجيل الدخول للإدارة 👋');
-                    navigate('/admin');
+            if (selectedPortal === 'admin') {
+                if (!u || !p) {
+                    setError('يرجى إدخال البريد الإلكتروني أو اسم المستخدم وكلمة المرور');
+                    toast.error('يرجى إدخال بيانات الدخول');
+                    setIsLoading(false);
                     return;
-                } catch (err: any) {
-                    if (isAdminShortcut) {
-                        localStorage.removeItem('is_worker_device');
+                }
+
+                const clearOtherPortalSessions = () => {
+                    localStorage.removeItem('is_worker_device');
+                    localStorage.removeItem('logged_branch_id');
+                    localStorage.removeItem('branch_session_token');
+                    localStorage.removeItem('logged_company_id');
+                    localStorage.removeItem('company_session_token');
+                    localStorage.removeItem('logged_worker_id');
+                    localStorage.removeItem('worker_session_token');
+                };
+
+                if (u.includes('@')) {
+                    try {
+                        const cred = await signInWithEmailAndPassword(auth, u, p);
+                        const tokenResult = await cred.user.getIdTokenResult(true);
+                        if (tokenResult.claims.role !== 'admin') {
+                            await signOut(auth);
+                            setError('هذا الحساب لا يملك صلاحيات الإدارة العامة ❌');
+                            toast.error('لا تملك صلاحية الإدارة');
+                            return;
+                        }
+                        clearOtherPortalSessions();
+                        const rawPerms = Array.isArray(tokenResult.claims.perms) ? tokenResult.claims.perms : ['*'];
+                        const isSuper = tokenResult.claims.isStaff !== true || rawPerms.includes('*');
+                        localStorage.setItem('staff_is_super', isSuper ? '1' : '0');
+                        localStorage.setItem('staff_permissions', JSON.stringify(isSuper ? ['*'] : rawPerms));
                         localStorage.setItem('isAuthenticated', 'true');
                         toast.success('مرحباً بك! تم تسجيل الدخول للإدارة 👋');
                         navigate('/admin');
                         return;
+                    } catch (err: unknown) {
+                        const authErr = err as { message?: string; code?: string };
+                        setError('البريد الإلكتروني أو كلمة المرور غير صحيحة ❌');
+                        toast.error(`فشل تسجيل الدخول: ${authErr?.code || 'تحقق من البيانات'}`);
                     }
-                    setError(`خطأ: ${err.message}`);
-                    toast.error(`رسالة الخطأ التقنية: ${err.code}`);
+                } else {
+                    const staffRes = await loginStaffAccount(u, p);
+                    if (staffRes) {
+                        clearOtherPortalSessions();
+                        const isSuper = staffRes.permissions.includes('*');
+                        localStorage.setItem('staff_is_super', isSuper ? '1' : '0');
+                        localStorage.setItem('staff_permissions', JSON.stringify(staffRes.permissions));
+                        localStorage.setItem('isAuthenticated', 'true');
+                        toast.success(`مرحباً ${staffRes.name}! تم تسجيل الدخول بصلاحياتك المخصصة 👋`);
+                        navigate('/admin');
+                        return;
+                    }
+                    setError('اسم مستخدم الموظف أو كلمة المرور غير صحيحة — أو تم تعطيل الحساب ❌');
+                    toast.error('فشل تسجيل دخول الموظف — تحقق من البيانات');
                 }
             } else if (selectedPortal === 'company') {
                 if (!u || !p) {
@@ -168,11 +184,12 @@ const Login: React.FC = () => {
                     toast.error('اسم المستخدم أو كلمة المرور غير صحيحة ❌');
                 }
             }
-        } catch (error: any) {
+        } catch (error: unknown) {
             console.error('Login error:', error);
-            const errDetails = error?.code ? ` (${error.code}: ${error.message})` : '';
+            const errObj = error as { code?: string; message?: string };
+            const errDetails = errObj?.code ? ` (${errObj.code}: ${errObj.message})` : '';
             setError(`حدث خطأ أثناء الاتصال بقاعدة البيانات. تأكد من اتصالك بالإنترنت.${errDetails}`);
-            toast.error(`حدث خطأ في النظام: ${error?.message || error}`);
+            toast.error(`حدث خطأ في النظام: ${errObj?.message || String(error)}`);
         } finally {
             setIsLoading(false);
         }
@@ -181,180 +198,116 @@ const Login: React.FC = () => {
     // Card Selection Screen Render
     if (selectedPortal === null) {
         return (
-            <div style={{
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                minHeight: '85vh',
-                padding: '24px',
-                direction: 'rtl',
-                boxSizing: 'border-box'
-            }}>
-                <h2 style={{
-                    marginBottom: '8px',
-                    fontSize: '1.7rem',
-                    fontWeight: 900,
-                    textAlign: 'center',
-                    background: 'linear-gradient(135deg, var(--text-primary) 0%, var(--primary-color) 100%)',
-                    WebkitBackgroundClip: 'text',
-                    WebkitTextFillColor: 'transparent'
-                }}>
-                    بوابات تسجيل الدخول الإلكترونية
-                </h2>
-                <p style={{
-                    color: 'var(--text-secondary)',
-                    fontSize: '14px',
-                    marginBottom: '40px',
-                    textAlign: 'center'
-                }}>
-                    الرجاء تحديد القسم أو البوابة التابع لها للبدء بالعمل
-                </p>
+            <div className="login-page-shell" style={{ padding: '20px 14px', direction: 'rtl' }}>
+                <div style={{ textAlign: 'center', marginBottom: '24px', maxWidth: '560px' }}>
+                    <h2 style={{
+                        marginBottom: '6px',
+                        fontSize: 'clamp(1.35rem, 4.5vw, 1.75rem)',
+                        fontWeight: 900,
+                        background: 'linear-gradient(135deg, var(--text-primary) 0%, var(--primary-color) 100%)',
+                        WebkitBackgroundClip: 'text',
+                        WebkitTextFillColor: 'transparent'
+                    }}>
+                        بوابات تسجيل الدخول الإلكترونية
+                    </h2>
+                    <p style={{
+                        color: 'var(--text-secondary)',
+                        fontSize: '13.5px',
+                        margin: 0
+                    }}>
+                        الرجاء تحديد القسم أو البوابة التابع لها للبدء بالعمل
+                    </p>
+                </div>
 
-                <div style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
-                    gap: '24px',
-                    width: '100%',
-                    maxWidth: '960px'
-                }}>
+                <div className="login-portals-grid">
                     {/* Admin Portal Card */}
                     <div
                         onClick={() => setSelectedPortal('admin')}
-                        className="hover-scale tap-effect glass"
+                        className="hover-scale tap-effect login-portal-card"
                         style={{
-                            background: 'linear-gradient(135deg, rgba(30, 41, 59, 0.9) 0%, rgba(15, 23, 42, 0.9) 100%)',
-                            border: '1.5px solid rgba(255, 255, 255, 0.08)',
-                            borderRadius: '24px',
-                            padding: '32px 24px',
-                            textAlign: 'center',
-                            cursor: 'pointer',
-                            color: 'white',
-                            boxShadow: '0 12px 30px rgba(0,0,0,0.15)',
-                            transition: 'all 0.3s cubic-bezier(0.16, 1, 0.3, 1)'
+                            background: 'linear-gradient(135deg, #1e293b 0%, #0f172a 100%)',
+                            boxShadow: '0 12px 28px rgba(15, 23, 42, 0.22)'
                         }}
                     >
-                        <div style={{
-                            background: 'rgba(255,255,255,0.1)',
-                            width: '64px',
-                            height: '64px',
-                            borderRadius: '16px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            margin: '0 auto 20px',
-                            color: '#94a3b8'
-                        }}>
-                            <Shield size={32} />
+                        <div className="login-portal-icon" style={{ background: 'rgba(255,255,255,0.12)', color: '#cbd5e1' }}>
+                            <Shield size={28} />
                         </div>
-                        <h3 style={{ margin: '0 0 8px', fontSize: '1.25rem', fontWeight: 800 }}>بوابة الإدارة العامة</h3>
-                        <p style={{ margin: 0, fontSize: '13px', color: '#94a3b8', lineHeight: '1.5' }}>
-                            إدارة الفروع، التحكم بصلاحيات الشركات، والتقارير المالية والتحليلية.
-                        </p>
+                        <div className="login-portal-meta">
+                            <h3>بوابة الإدارة العامة</h3>
+                            <p>إدارة الفروع، التحكم بصلاحيات الشركات، والتقارير المالية والتحليلية.</p>
+                        </div>
                     </div>
 
                     {/* Company Portal Card */}
                     <div
                         onClick={() => setSelectedPortal('company')}
-                        className="hover-scale tap-effect glass"
+                        className="hover-scale tap-effect login-portal-card"
                         style={{
-                            background: 'linear-gradient(135deg, rgba(37, 99, 235, 0.9) 0%, rgba(29, 78, 216, 0.9) 100%)',
-                            border: '1.5px solid rgba(255, 255, 255, 0.1)',
-                            borderRadius: '24px',
-                            padding: '32px 24px',
-                            textAlign: 'center',
-                            cursor: 'pointer',
-                            color: 'white',
-                            boxShadow: '0 12px 30px rgba(29, 78, 216, 0.2)',
-                            transition: 'all 0.3s cubic-bezier(0.16, 1, 0.3, 1)'
+                            background: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
+                            boxShadow: '0 12px 28px rgba(37, 99, 235, 0.24)'
                         }}
                     >
-                        <div style={{
-                            background: 'rgba(255,255,255,0.15)',
-                            width: '64px',
-                            height: '64px',
-                            borderRadius: '16px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            margin: '0 auto 20px',
-                            color: 'white'
-                        }}>
-                            <Building2 size={32} />
+                        <div className="login-portal-icon" style={{ background: 'rgba(255,255,255,0.16)', color: '#ffffff' }}>
+                            <Building2 size={28} />
                         </div>
-                        <h3 style={{ margin: '0 0 8px', fontSize: '1.25rem', fontWeight: 800 }}>بوابة حسابات الشركات</h3>
-                        <p style={{ margin: 0, fontSize: '13px', color: 'rgba(255,255,255,0.8)', lineHeight: '1.5' }}>
-                            إنشاء طلبات الخدمة الجديدة، مراجعة الفواتير وإدارة أسطول السيارات.
-                        </p>
+                        <div className="login-portal-meta">
+                            <h3>بوابة حسابات الشركات</h3>
+                            <p>إنشاء طلبات الخدمة الجديدة، مراجعة الفواتير وإدارة أسطول السيارات.</p>
+                        </div>
                     </div>
 
                     {/* Branch Portal Card */}
                     <div
                         onClick={() => setSelectedPortal('branch')}
-                        className="hover-scale tap-effect glass"
+                        className="hover-scale tap-effect login-portal-card"
                         style={{
-                            background: 'linear-gradient(135deg, rgba(217, 119, 6, 0.9) 0%, rgba(180, 83, 9, 0.9) 100%)',
-                            border: '1.5px solid rgba(255, 255, 255, 0.1)',
-                            borderRadius: '24px',
-                            padding: '32px 24px',
-                            textAlign: 'center',
-                            cursor: 'pointer',
-                            color: 'white',
-                            boxShadow: '0 12px 30px rgba(217, 119, 6, 0.2)',
-                            transition: 'all 0.3s cubic-bezier(0.16, 1, 0.3, 1)'
+                            background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
+                            boxShadow: '0 12px 28px rgba(245, 158, 11, 0.24)'
                         }}
                     >
-                        <div style={{
-                            background: 'rgba(255,255,255,0.15)',
-                            width: '64px',
-                            height: '64px',
-                            borderRadius: '16px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            margin: '0 auto 20px',
-                            color: 'white'
-                        }}>
-                            <Store size={32} />
+                        <div className="login-portal-icon" style={{ background: 'rgba(255,255,255,0.18)', color: '#ffffff' }}>
+                            <Store size={28} />
                         </div>
-                        <h3 style={{ margin: '0 0 8px', fontSize: '1.25rem', fontWeight: 800 }}>بوابة الفروع والورش</h3>
-                        <p style={{ margin: 0, fontSize: '13px', color: 'rgba(255,255,255,0.8)', lineHeight: '1.5' }}>
-                            مسح باركودات الخدمات بالكاميرا، تأكيد واستقبال طلبات الصيانة الموجهة.
-                        </p>
+                        <div className="login-portal-meta">
+                            <h3>بوابة الفروع والورش</h3>
+                            <p>مسح باركودات الخدمات بالكاميرا، تأكيد واستقبال طلبات الصيانة الموجهة.</p>
+                        </div>
                     </div>
+
                     {/* Worker Portal Card */}
                     <div
                         onClick={() => setSelectedPortal('worker')}
-                        className="hover-scale tap-effect glass"
+                        className="hover-scale tap-effect login-portal-card"
                         style={{
-                            background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.9) 0%, rgba(5, 150, 105, 0.9) 100%)',
-                            border: '1.5px solid rgba(255, 255, 255, 0.1)',
-                            borderRadius: '24px',
-                            padding: '32px 24px',
-                            textAlign: 'center',
-                            cursor: 'pointer',
-                            color: 'white',
-                            boxShadow: '0 12px 30px rgba(16, 185, 129, 0.2)',
-                            transition: 'all 0.3s cubic-bezier(0.16, 1, 0.3, 1)'
+                            background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                            boxShadow: '0 12px 28px rgba(16, 185, 129, 0.24)'
                         }}
                     >
-                        <div style={{
-                            background: 'rgba(255,255,255,0.15)',
-                            width: '64px',
-                            height: '64px',
-                            borderRadius: '16px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            margin: '0 auto 20px',
-                            color: 'white'
-                        }}>
-                            <User size={32} />
+                        <div className="login-portal-icon" style={{ background: 'rgba(255,255,255,0.16)', color: '#ffffff' }}>
+                            <User size={28} />
                         </div>
-                        <h3 style={{ margin: '0 0 8px', fontSize: '1.25rem', fontWeight: 800 }}>بوابة العمال</h3>
-                        <p style={{ margin: 0, fontSize: '13px', color: 'rgba(255,255,255,0.8)', lineHeight: '1.5' }}>
-                            تسجيل العمليات اليومية، متابعة الأرباح والرسوم البيانية للمنجزات.
-                        </p>
+                        <div className="login-portal-meta">
+                            <h3>بوابة العمال</h3>
+                            <p>تسجيل العمليات اليومية، متابعة الأرباح والرسوم البيانية للمنجزات.</p>
+                        </div>
+                    </div>
+
+                    {/* AI Prices Portal Card */}
+                    <div
+                        onClick={() => navigate('/prices')}
+                        className="hover-scale tap-effect login-portal-card"
+                        style={{
+                            background: 'linear-gradient(135deg, #7c3aed 0%, #4f46e5 100%)',
+                            boxShadow: '0 12px 28px rgba(124, 58, 237, 0.24)'
+                        }}
+                    >
+                        <div className="login-portal-icon" style={{ background: 'rgba(255,255,255,0.16)', color: '#ffffff' }}>
+                            <Tag size={28} />
+                        </div>
+                        <div className="login-portal-meta">
+                            <h3>أسعار الشركات AI (للفواتير)</h3>
+                            <p>بوابة مستقلة لمعرفة تسعيرات الشركات بالذكاء الاصطناعي وتجهيز الفواتير بسرعة.</p>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -376,90 +329,140 @@ const Login: React.FC = () => {
     };
 
     return (
-        <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '85vh', padding: '16px', direction: 'rtl', boxSizing: 'border-box' }}>
-            <div className="glass animate-scale-up" style={{
-                padding: '2.5rem 2rem', borderRadius: '24px', width: '100%', maxWidth: '440px',
-                textAlign: 'center', background: 'var(--surface-color)', border: '1.5px solid var(--border-color)',
-                boxShadow: '0 20px 40px rgba(0,0,0,0.2)'
-            }}>
+        <div className="login-page-shell" style={{ padding: '16px', direction: 'rtl' }}>
+            <div className="glass animate-scale-up login-form-card">
                 <div style={{
-                    background: 'rgba(59, 130, 246, 0.1)', color: portalColors[selectedPortal], width: '64px', height: '64px',
-                    borderRadius: '20px', display: 'flex', justifyContent: 'center', alignItems: 'center',
-                    margin: '0 auto 1.5rem'
+                    background: 'rgba(59, 130, 246, 0.1)', color: portalColors[selectedPortal], width: '60px', height: '60px',
+                    borderRadius: '18px', display: 'flex', justifyContent: 'center', alignItems: 'center',
+                    margin: '0 auto 1.15rem'
                 }}>
-                    {selectedPortal === 'admin' && <Shield size={30} />}
-                    {selectedPortal === 'company' && <Building2 size={30} />}
-                    {selectedPortal === 'branch' && <Store size={30} />}
-                    {selectedPortal === 'worker' && <User size={30} />}
+                    {selectedPortal === 'admin' && <Shield size={28} />}
+                    {selectedPortal === 'company' && <Building2 size={28} />}
+                    {selectedPortal === 'branch' && <Store size={28} />}
+                    {selectedPortal === 'worker' && <User size={28} />}
                 </div>
 
-                <h2 style={{ marginBottom: '4px', fontSize: '1.45rem', fontWeight: 900, color: 'var(--text-primary)' }}>تسجيل الدخول</h2>
-                <p style={{ marginBottom: '2rem', fontSize: '13px', color: 'var(--text-secondary)', fontWeight: 700 }}>
+                <h2 style={{ marginBottom: '4px', fontSize: '1.4rem', fontWeight: 900, color: 'var(--text-primary)' }}>تسجيل الدخول</h2>
+                <p style={{ marginBottom: '1.5rem', fontSize: '13px', color: 'var(--text-secondary)', fontWeight: 700 }}>
                     {portalTitles[selectedPortal]}
                 </p>
 
+                {selectedPortal === 'admin' && (localStorage.getItem('logged_branch_id') || localStorage.getItem('logged_company_id') || localStorage.getItem('logged_worker_id')) && (
+                    <div style={{
+                        background: 'rgba(59, 130, 246, 0.1)',
+                        color: 'var(--primary-color)',
+                        padding: '0.75rem 0.9rem',
+                        borderRadius: '12px',
+                        marginBottom: '1rem',
+                        fontWeight: 700,
+                        fontSize: '12.5px',
+                        border: '1px solid rgba(59, 130, 246, 0.25)',
+                        lineHeight: 1.5
+                    }}>
+                        هذا المتصفح مسجّل حالياً بحساب قسم فرعي (فرع/شركة/عامل). أدخل بريد وكلمة مرور الإدارة للانتقال لحساب الإدارة الشامل.
+                    </div>
+                )}
+
                 {error && (
                     <div style={{
-                        background: 'rgba(239, 68, 68, 0.1)', color: 'var(--error)', padding: '0.85rem',
-                        borderRadius: '12px', marginBottom: '1.5rem', fontWeight: 700, fontSize: '13.5px',
-                        border: '1px solid rgba(239, 68, 68, 0.2)'
+                        background: 'rgba(239, 68, 68, 0.1)', color: 'var(--error)', padding: '0.8rem',
+                        borderRadius: '12px', marginBottom: '1.25rem', fontWeight: 700, fontSize: '13.5px',
+                        border: '1px solid rgba(239, 68, 68, 0.25)'
                     }}>
                         {error}
                     </div>
                 )}
 
-                <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+                <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
                     <div style={{ textAlign: 'right' }}>
-                        <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 800, fontSize: '13px', color: 'var(--text-secondary)' }}>
-                            {selectedPortal === 'admin' ? 'البريد الإلكتروني أو اسم المستخدم' : 'اسم المستخدم'}
+                        <label style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 800, fontSize: '13px', color: 'var(--text-secondary)' }}>
+                            {selectedPortal === 'admin' ? 'بريد الإدارة أو اسم مستخدم الموظف' : 'اسم المستخدم'}
                         </label>
                         <div style={{ position: 'relative' }}>
-                            <User size={18} style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }} />
+                            <User size={18} style={{ position: 'absolute', right: '13px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)', pointerEvents: 'none' }} />
                             <input
                                 type="text"
                                 value={username}
                                 onChange={(e) => setUsername(e.target.value)}
-                                placeholder={selectedPortal === 'admin' ? 'البريد الإلكتروني أو admin' : 'أدخل اسم المستخدم للقسم'}
+                                placeholder={selectedPortal === 'admin' ? 'بريد المدير أو اسم مستخدم الموظف' : 'أدخل اسم المستخدم للقسم'}
                                 required
-                                style={{
-                                    width: '100%', padding: '0.85rem 2.6rem 0.85rem 0.85rem', borderRadius: '12px',
-                                    border: '1px solid var(--border-color)', background: 'var(--bg-color)',
-                                    color: 'var(--text-primary)', fontSize: '14px', outline: 'none',
-                                    boxSizing: 'border-box'
-                                }}
+                                className="login-input"
                             />
                         </div>
                     </div>
 
                     <div style={{ textAlign: 'right' }}>
-                        <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 800, fontSize: '13px', color: 'var(--text-secondary)' }}>كلمة المرور</label>
+                        <label style={{ display: 'block', marginBottom: '0.45rem', fontWeight: 800, fontSize: '13px', color: 'var(--text-secondary)' }}>كلمة المرور</label>
                         <div style={{ position: 'relative' }}>
-                            <Lock size={18} style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }} />
+                            <Lock size={18} style={{ position: 'absolute', right: '13px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)', pointerEvents: 'none' }} />
                             <input
-                                type="password"
+                                type={showPassword ? 'text' : 'password'}
                                 value={password}
                                 onChange={(e) => setPassword(e.target.value)}
                                 placeholder="أدخل كلمة المرور السرية"
                                 required
-                                style={{
-                                    width: '100%', padding: '0.85rem 2.6rem 0.85rem 0.85rem', borderRadius: '12px',
-                                    border: '1px solid var(--border-color)', background: 'var(--bg-color)',
-                                    color: 'var(--text-primary)', fontSize: '14px', outline: 'none',
-                                    boxSizing: 'border-box'
-                                }}
+                                className="login-input"
+                                style={{ paddingLeft: '2.8rem' }}
                             />
+                            <button
+                                type="button"
+                                onClick={() => setShowPassword(v => !v)}
+                                aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                                style={{
+                                    position: 'absolute',
+                                    left: '10px',
+                                    top: '50%',
+                                    transform: 'translateY(-50%)',
+                                    background: 'transparent',
+                                    border: 'none',
+                                    color: 'var(--text-secondary)',
+                                    padding: '4px'
+                                }}
+                            >
+                                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                            </button>
                         </div>
                     </div>
 
                     <button type="submit" disabled={isLoading} style={{
-                        marginTop: '0.5rem', padding: '0.9rem', background: selectedPortal === 'branch' ? 'var(--accent-orange)' : 'var(--primary-color)',
-                        color: 'white', border: 'none', borderRadius: '12px', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px',
-                        fontSize: '15px', fontWeight: 800, cursor: isLoading ? 'not-allowed' : 'pointer', transition: 'all 0.2s', opacity: isLoading ? 0.7 : 1,
-                        boxShadow: `0 8px 20px -4px ${selectedPortal === 'branch' ? 'rgba(245, 158, 11, 0.3)' : 'rgba(59, 130, 246, 0.3)'}`
+                        marginTop: '0.35rem', padding: '0.95rem', background: selectedPortal === 'branch' ? 'var(--grad-accent)' : 'var(--grad-primary)',
+                        color: 'white', border: 'none', borderRadius: '14px', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px',
+                        fontSize: '15.5px', fontWeight: 800, cursor: isLoading ? 'not-allowed' : 'pointer', transition: 'all 0.2s', opacity: isLoading ? 0.7 : 1,
+                        boxShadow: `0 8px 20px -4px ${selectedPortal === 'branch' ? 'rgba(245, 158, 11, 0.35)' : 'rgba(37, 99, 235, 0.35)'}`
                     }}>
                         {isLoading ? <Loader2 className="animate-spin" size={20} /> : null}
                         {isLoading ? 'جاري التحقق...' : 'دخول البوابة 🔓'}
                     </button>
+
+                    {selectedPortal === 'admin' && (
+                        <button
+                            type="button"
+                            onClick={async () => {
+                                const email = username.trim();
+                                if (!email || !email.includes('@')) {
+                                    toast.error('اكتب البريد الإلكتروني أولاً لإرسال رابط استعادة كلمة المرور');
+                                    return;
+                                }
+                                try {
+                                    await sendPasswordResetEmail(auth, email);
+                                    toast.success('تم إرسال رابط استعادة كلمة المرور لبريدك الإلكتروني ✉️');
+                                } catch {
+                                    toast.error('تعذر إرسال رابط الاستعادة، تأكد من البريد الإلكتروني');
+                                }
+                            }}
+                            style={{
+                                background: 'transparent',
+                                border: 'none',
+                                color: 'var(--primary-color)',
+                                fontSize: '13px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                textDecoration: 'underline',
+                            }}
+                        >
+                            نسيت كلمة المرور؟ إرسال رابط إعادة التعيين
+                        </button>
+                    )}
                 </form>
 
                 {/* Back button to choose another portal */}
@@ -475,12 +478,14 @@ const Login: React.FC = () => {
                             navigate('/login', { replace: true });
                         }}
                         style={{
-                            marginTop: '24px',
-                            background: 'transparent',
-                            border: 'none',
+                            marginTop: '20px',
+                            background: 'var(--bg-color)',
+                            border: '1px solid var(--border-color)',
+                            borderRadius: '12px',
+                            padding: '8px 14px',
                             color: 'var(--text-secondary)',
                             fontWeight: 700,
-                            fontSize: '13.5px',
+                            fontSize: '13px',
                             cursor: 'pointer',
                             display: 'inline-flex',
                             alignItems: 'center',

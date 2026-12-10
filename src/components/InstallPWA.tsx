@@ -1,32 +1,38 @@
 import React, { useState, useEffect } from 'react';
 import { X, Smartphone } from 'lucide-react';
 
+interface BeforeInstallPromptEvent extends Event {
+    prompt: () => Promise<void>;
+    userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
 const InstallPWA: React.FC = () => {
-    const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+    const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
     const [isVisible, setIsVisible] = useState(false);
 
-    const [isIos, setIsIos] = useState(false);
-    useEffect(() => {
+    const [isIos] = useState(() => {
         const userAgent = window.navigator.userAgent.toLowerCase();
         const isIosDevice = /iphone|ipad|ipod/.test(userAgent);
-        const isInStandaloneMode = ('standalone' in window.navigator) && (window.navigator as any).standalone;
-        
-        if (isIosDevice && !isInStandaloneMode) {
-            setIsIos(true);
-            const hasShown = sessionStorage.getItem('pwa_prompt_shown');
-            if (!hasShown) {
-                setTimeout(() => setIsVisible(true), 1000);
-            }
-        }
-    }, []);
-
+        const nav = window.navigator as Navigator & { standalone?: boolean };
+        const isInStandaloneMode = 'standalone' in window.navigator && !!nav.standalone;
+        return isIosDevice && !isInStandaloneMode;
+    });
 
     useEffect(() => {
-        const handler = (e: any) => {
+        if (isIos) {
+            const hasShown = sessionStorage.getItem('pwa_prompt_shown');
+            if (!hasShown) {
+                const t = setTimeout(() => setIsVisible(true), 1000);
+                return () => clearTimeout(t);
+            }
+        }
+    }, [isIos]);
+
+    useEffect(() => {
+        const handler = (e: Event) => {
             e.preventDefault();
-            setDeferredPrompt(e);
-            
-            // Check if already shown in this session
+            setDeferredPrompt(e as BeforeInstallPromptEvent);
+
             const hasShown = sessionStorage.getItem('pwa_prompt_shown');
             if (!hasShown) {
                 setTimeout(() => {

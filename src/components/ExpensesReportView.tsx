@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { Download, AlertCircle } from 'lucide-react';
 import type { WorkerOperation, Branch } from '../types';
 import { subscribeToWorkerOperations, subscribeToBranches } from '../services/storage';
-import * as XLSX from 'xlsx';
 
 const ExpensesReportView: React.FC = () => {
     const [operations, setOperations] = useState<WorkerOperation[]>([]);
@@ -50,8 +49,8 @@ const ExpensesReportView: React.FC = () => {
         }
 
         if (dateFilter === 'custom' && (!customStartDate || !customEndDate)) {
-            setOperations([]);
-            return;
+            const t = setTimeout(() => setOperations([]), 0);
+            return () => clearTimeout(t);
         }
 
         const unsub = subscribeToWorkerOperations({ startTime, endTime }, setOperations);
@@ -62,7 +61,7 @@ const ExpensesReportView: React.FC = () => {
     const expenses = operations.filter(op => ((op.expenseAmount || 0) > 0 || (op.tipAmount || 0) > 0) && (branchFilter === 'all' || op.branchId === branchFilter) && (searchTerm === '' || (op.expenseReason || '').toLowerCase().includes(searchTerm.toLowerCase()) || (op.serviceType || '').toLowerCase().includes(searchTerm.toLowerCase())));
     const totalExpenses = expenses.reduce((sum, op) => sum + (op.expenseAmount || 0) + (op.tipAmount || 0), 0);
 
-    const handleExportExcel = () => {
+    const handleExportExcel = async () => {
         if (expenses.length === 0) return;
         const data = expenses.map(op => ({
             'التاريخ': new Date(op.createdAt).toLocaleDateString('ar-SA'),
@@ -73,6 +72,7 @@ const ExpensesReportView: React.FC = () => {
             'السبب / التفاصيل': ((op.expenseAmount || 0) > 0 ? (op.expenseReason || 'بدون تفاصيل') : '') + ((op.tipAmount || 0) > 0 ? ' (بخشيش/خصم)' : '')
         }));
 
+        const XLSX = await import('xlsx');
         const ws = XLSX.utils.json_to_sheet(data);
         ws['!dir'] = 'rtl';
         const wb = XLSX.utils.book_new();
@@ -102,7 +102,7 @@ const ExpensesReportView: React.FC = () => {
                     
                     <div style={{ flex: '1 1 200px' }}>
                         <label style={{ display: 'block', marginBottom: '8px', fontSize: '14px', fontWeight: 700, color: 'var(--text-secondary)' }}>الفترة الزمنية</label>
-                        <select value={dateFilter} onChange={e => setDateFilter(e.target.value as any)} style={{ width: '100%', padding: '12px', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'white', outline: 'none' }}>
+                        <select value={dateFilter} onChange={e => setDateFilter(e.target.value as 'today' | 'yesterday' | 'week' | 'month' | 'year' | 'custom')} style={{ width: '100%', padding: '12px', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'white', outline: 'none' }}>
                             <option value="today">اليوم</option>
                             <option value="yesterday">الأمس</option>
                             <option value="week">هذا الأسبوع</option>

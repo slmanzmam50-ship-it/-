@@ -1,8 +1,20 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import type { Branch, Category } from '../types';
-import { X, Save, MapPin, Search as SearchIcon, ExternalLink, Navigation, Loader2, Image as ImageIcon } from 'lucide-react';
+import { X, Save, MapPin, Search as SearchIcon, ExternalLink, Navigation, Loader2, Image as ImageIcon, Clock } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { uploadImage } from '../services/storage';
+import { auth } from '../services/firebase';
+import {
+    formatWorkingHoursLabel,
+    isBranch24Hours,
+    parse24hTo12hParts,
+    parts12hTo24h,
+} from '../utils/workingHours';
+import {
+    extractCityFromAddress,
+    getAllCityOptions,
+    resolveBranchCity,
+} from '../utils/saudiCities';
 import { MapContainer, TileLayer, Marker, useMapEvents, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -14,10 +26,15 @@ const customIcon = L.divIcon({
     iconAnchor: [10, 10]
 });
 
-const SAUDI_CITIES = [
-    "الرياض", "جدة", "مكة المكرمة", "المدينة المنورة", "الدمام", "الخبر", "الظهران", "القطيف", "الجبيل", 
-    "الأحساء", "الهفوف", "المبرز", "بقيق", "الخفجي", "رأس تنورة", "النعيرية", "حفر الباطن",
-    "الطائف", "ينبع", "تبوك", "بريدة", "عنيزة", "حائل", "أبها", "خميس مشيط", "نجران", "جازان", "عرعر", "الخرج"
+const HOURS_12 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+const QUARTER_MINUTES = ['00', '15', '30', '45'];
+
+const SCHEDULE_PRESETS: Array<{ label: string; start: string; end: string; is24Hours?: boolean }> = [
+    { label: '24 ساعة (24/7)', start: '00:00', end: '23:59', is24Hours: true },
+    { label: '8 ص – 10 م', start: '08:00', end: '22:00' },
+    { label: '9 ص – 11 م', start: '09:00', end: '23:00' },
+    { label: '8 ص – 12 ص', start: '08:00', end: '00:00' },
+    { label: '1 م – 2 ص', start: '13:00', end: '02:00' },
 ];
 
 const ChangeView = ({ center }: { center: [number, number] }) => {
@@ -73,16 +90,36 @@ const BranchForm: React.FC<BranchFormProps> = ({ branch, onSave, onClose, catego
     const [isFetchingImage, setIsFetchingImage] = useState(false);
     const [isCustomCity, setIsCustomCity] = useState(false);
 
+    const cityOptions = useMemo(
+        () => getAllCityOptions(branch ? [...existingBranches, branch] : existingBranches),
+        [existingBranches, branch]
+    );
+    const cityOptionsRef = React.useRef(cityOptions);
+    cityOptionsRef.current = cityOptions;
+
     useEffect(() => {
         if (branch) {
             // Handle legacy data: ensure categories is an array
-            const legacyBranch = branch as any;
+            const legacyBranch = branch as Branch & { category?: string };
             const categories = branch.categories || (legacyBranch.category ? [legacyBranch.category] : ['صيانة عامة']);
-            const city = branch.city || '';
-            setIsCustomCity(!!city && !SAUDI_CITIES.includes(city));
+            const resolved = resolveBranchCity(branch);
+            const city = resolved !== 'أخرى' ? resolved : (branch.city || '');
+            setIsCustomCity(!!city && !cityOptionsRef.current.includes(city));
             setFormData({ username: '', password: '', ...branch, categories, city });
         }
     }, [branch]);
+
+    const detectCityIfEmpty = (currentCity: string | undefined, nextAddress: string, nextName: string, nextLat: number, nextLng: number): string => {
+        if (currentCity && currentCity.trim() && currentCity.trim() !== 'أخرى') {
+            return currentCity;
+        }
+        const detected = extractCityFromAddress(nextAddress, nextName, nextLat, nextLng);
+        if (detected !== 'أخرى') {
+            setIsCustomCity(!cityOptions.includes(detected));
+            return detected;
+        }
+        return currentCity || '';
+    };
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
         const { name, value } = e.target;
@@ -109,12 +146,19 @@ const BranchForm: React.FC<BranchFormProps> = ({ branch, onSave, onClose, catego
             
             if (data && data.length > 0) {
                 const first = data[0];
-                setFormData(prev => ({ ...prev, latitude: parseFloat(first.lat), longitude: parseFloat(first.lon) }));
+                const lat = parseFloat(first.lat);
+                const lng = parseFloat(first.lon);
+                setFormData(prev => ({
+                    ...prev,
+                    latitude: lat,
+                    longitude: lng,
+                    city: detectCityIfEmpty(prev.city, prev.address || first.display_name || '', prev.name, lat, lng),
+                }));
                 toast.success(`تم العثور على الموقع: ${first.display_name.split(',')[0]} ✅`);
             } else {
                 toast.error("لم نتمكن من العثور على هذا العنوان.");
             }
-        } catch (error) {
+        } catch {
             toast.error("خطأ في الاتصال بخدمة البحث.");
         } finally {
             setIsSearching(false);
@@ -122,208 +166,162 @@ const BranchForm: React.FC<BranchFormProps> = ({ branch, onSave, onClose, catego
     };
 
     const handleExtractFromLink = (silent: boolean = false) => {
-        const input = mapInput.trim();
-        if (!input) return;
+        const rawInput = mapInput.trim();
+        if (!rawInput) return;
+        const input = rawInput
+            .replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d).toString())
+            .replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d).toString());
 
-        // 1. Check for shortened links (goo.gl, maps.app.goo.gl)
-        if (input.includes("goo.gl") || input.includes("maps.app.goo.gl")) {
+        // Extract plain or embedded URL coordinates directly before remote calls
+        const extractDirectCoords = (text: string): { lat: number; lng: number } | null => {
+            const clean = text.replace(/%2C/gi, ',');
+            const m =
+                clean.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) ||
+                clean.match(/@(-?\d+\.\d+),\s*\+?(-?\d+\.\d+)/) ||
+                clean.match(/\/(?:search|place|dir)\/(-?\d+\.\d+),\s*\+?(-?\d+\.\d+)/i) ||
+                clean.match(/[?&/](?:q|query|loc|place|dir|ll|cbll|addr|center)=?(-?\d+\.\d+)[,\s+/|;]+(-?\d+\.\d+)/i) ||
+                clean.match(/^\s*(-?\d+\.\d+)[,\s،+|/;]+(-?\d+\.\d+)\s*$/);
+            if (m) {
+                const lat = parseFloat(m[1]);
+                const lng = parseFloat(m[2]);
+                if (Number.isFinite(lat) && Number.isFinite(lng) && lat !== 0 && lng !== 0) {
+                    return { lat, lng };
+                }
+            }
+            const revM = clean.match(/!2d(-?\d+\.\d+)!3d(-?\d+\.\d+)/);
+            if (revM) {
+                const lng = parseFloat(revM[1]);
+                const lat = parseFloat(revM[2]);
+                if (Number.isFinite(lat) && Number.isFinite(lng) && lat !== 0 && lng !== 0) {
+                    return { lat, lng };
+                }
+            }
+            return null;
+        };
+
+        const isShortMapsLink = /(?:goo\.gl|maps\.app\.goo\.gl|app\.goo\.gl|g\.co)/i.test(input);
+        if (isShortMapsLink) {
             setFormData(prev => ({ ...prev, mapUrl: input }));
             if (!silent) {
-                toast.loading("جاري تحليل الرابط واستخراج الموقع...", { id: "extract-link" });
+                setIsSearching(true);
+                toast.loading('جاري تحليل الرابط واستخراج الموقع...', { id: 'extract-link' });
             }
-            
-            const resolveLink = async () => {
-                // Phase 1: Try backend serverless resolver (100% reliable, bypasses CORS)
-                const resolvedViaBackend = await tryBackendResolve();
-                if (resolvedViaBackend === true) return;
 
-                // If backend returned a placeName string, use it instead of the raw link for the search fallback
-                const searchString = typeof resolvedViaBackend === 'string' ? resolvedViaBackend : input;
-
-                // Phase 2: Client-side CORS proxy fallback
+            const tryBackendResolve = async (): Promise<{ resolved: boolean; placeName?: string }> => {
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 7500);
                 try {
-                    const html = await fetchHTML();
-                    // A. First try to find exact pin coordinates (!3dLAT!4dLNG)
-                    const pinMatch = html.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
-                    if (pinMatch) {
-                        const resolvedLat = parseFloat(pinMatch[1]);
-                        const resolvedLng = parseFloat(pinMatch[2]);
-                        setFormData(prev => ({ ...prev, latitude: resolvedLat, longitude: resolvedLng }));
-                        if (!silent) toast.success("تم تحديد موقع الدبوس بدقة! ✅", { id: "extract-link" });
+                    const res = await fetch(`/api/resolve-short-url?url=${encodeURIComponent(input)}`, {
+                        signal: controller.signal,
+                    });
+                    clearTimeout(timeoutId);
+                    const data = await res.json().catch(() => ({}));
+                    if (data?.latitude && data?.longitude) {
+                        const lat = Number(data.latitude);
+                        const lng = Number(data.longitude);
+                        setFormData(prev => {
+                            const nextAddress = prev.address || (typeof data.placeName === 'string' ? data.placeName : '');
+                            return {
+                                ...prev,
+                                latitude: lat,
+                                longitude: lng,
+                                address: nextAddress,
+                                city: detectCityIfEmpty(prev.city, nextAddress, prev.name, lat, lng),
+                            };
+                        });
+                        if (!silent) {
+                            toast.success(
+                                data.matchedByPlaceName && data.placeName
+                                    ? `تم تحديد الموقع عبر اسم المكان: ${data.placeName} ✅`
+                                    : 'تم تحديد الموقع بدقة من الرابط! ✅',
+                                { id: 'extract-link' }
+                            );
+                        }
+                        return { resolved: true, placeName: data.placeName };
+                    }
+                    return { resolved: false, placeName: typeof data?.placeName === 'string' ? data.placeName : undefined };
+                } catch {
+                    clearTimeout(timeoutId);
+                    return { resolved: false };
+                }
+            };
+
+            const resolveLink = async () => {
+                try {
+                    const backendResult = await tryBackendResolve();
+                    if (backendResult.resolved) return;
+
+                    // If backend extracted a clean placeName, search OpenStreetMap with that clean name (never the raw URL!)
+                    if (backendResult.placeName) {
+                        setMapInput(backendResult.placeName);
+                        if (!silent) toast.dismiss('extract-link');
+                        await handleSearchAddress(backendResult.placeName);
                         return;
                     }
 
-                    // B. Fallback to general coordinate patterns in HTML
-                    const coordMatch = html.match(/ll=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/) ||
-                                       html.match(/@(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/) ||
-                                       html.match(/center=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/) ||
-                                       html.match(/markers=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/);
-
-                    if (coordMatch) {
-                        const resolvedLat = parseFloat(coordMatch[1]);
-                        const resolvedLng = parseFloat(coordMatch[2]);
-                        setFormData(prev => ({ ...prev, latitude: resolvedLat, longitude: resolvedLng }));
-                        if (!silent) toast.success("تم تحديد الموقع بنجاح من الرابط! ✅", { id: "extract-link" });
-                        return;
-                    }
-
-                    // C. Fallback to og:url
-                    const ogUrlMatch = html.match(/property="og:url"\s+content="([^"]+)"/i) || 
-                                     html.match(/content="([^"]+)"\s+property="og:url"/i);
-                    
-                    if (ogUrlMatch && ogUrlMatch[1]) {
-                        const resolvedUrl = ogUrlMatch[1];
-                        const resolvedMatch = resolvedUrl.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) ||
-                                              resolvedUrl.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) ||
-                                              resolvedUrl.match(/[?&/](?:q|query|loc|place|dir|ll|cbll|addr)=?(-?\d+\.\d+)[,\s/|;]+(-?\d+\.\d+)/);
-                        if (resolvedMatch) {
-                            const lat = parseFloat(resolvedMatch[1]);
-                            const lng = parseFloat(resolvedMatch[2]);
-                            if (lat !== 0 && lng !== 0 && !isNaN(lat) && !isNaN(lng)) {
-                                setFormData(prev => ({
-                                    ...prev,
-                                    latitude: lat,
-                                    longitude: lng
-                                }));
-                                if (!silent) toast.success("تم تحديد الموقع بنجاح! ✅", { id: "extract-link" });
+                    // Fallback CORS proxy if serverless couldn't reach URL
+                    try {
+                        const controller = new AbortController();
+                        const timer = setTimeout(() => controller.abort(), 4500);
+                        const proxyRes = await fetch(`https://corsproxy.io/?${encodeURIComponent(input)}`, { signal: controller.signal });
+                        clearTimeout(timer);
+                        if (proxyRes.ok) {
+                            const html = await proxyRes.text();
+                            const direct = extractDirectCoords(html);
+                            if (direct) {
+                                setFormData(prev => ({ ...prev, latitude: direct.lat, longitude: direct.lng }));
+                                if (!silent) toast.success('تم تحديد الموقع من الرابط! ✅', { id: 'extract-link' });
                                 return;
                             }
                         }
+                    } catch {
+                        // silent proxy fail
                     }
 
                     if (!silent) {
-                        toast.dismiss("extract-link");
-                        toast.error("لم نتمكن من استخراج الإحداثيات مباشرة. جاري البحث عن اسم المكان...");
-                        if (typeof resolvedViaBackend === 'string') setMapInput(resolvedViaBackend);
-                        handleSearchAddress(searchString);
+                        toast.error(
+                            'تعذّر استخراج الإحداثيات تلقائياً من الرابط المختصر؛ حرّك الخريطة يدوياً أو الصق الإحداثيات.',
+                            { id: 'extract-link' }
+                        );
                     }
-                } catch {
-                    if (!silent) {
-                        toast.dismiss("extract-link");
-                        toast.error("فشل الاتصال بخدمة تحليل الروابط. جاري البحث عن اسم المكان...");
-                        if (typeof resolvedViaBackend === 'string') setMapInput(resolvedViaBackend);
-                        handleSearchAddress(searchString);
-                    }
+                } finally {
+                    setIsSearching(false);
                 }
             };
 
-            const tryBackendResolve = async () => {
-                const controller = new AbortController();
-                const timeoutId = setTimeout(() => controller.abort(), 6000);
-                try {
-                    const res = await fetch(`/api/resolve-short-url?url=${encodeURIComponent(input)}`, { signal: controller.signal });
-                    clearTimeout(timeoutId);
-                    if (!res.ok) throw new Error();
-                    const data = await res.json();
-                    if (data.latitude && data.longitude) {
-                        setFormData(prev => ({ ...prev, latitude: data.latitude, longitude: data.longitude }));
-                        if (!silent) toast.success("تم تحديد الموقع بنجاح عبر السيرفر! ✅", { id: "extract-link" });
-                        return true;
-                    }
-                    if (data.placeName) {
-                        return data.placeName; // Return placeName to search it
-                    }
-                    return false;
-                } catch {
-                    clearTimeout(timeoutId);
-                    return false;
-                }
-            };
-            
-            // Try resolving via multiple CORS proxies for maximum reliability with timeouts
-            const fetchHTML = async () => {
-                const fetchWithTimeout = async (url: string, timeout = 4000) => {
-                    const controller = new AbortController();
-                    const id = setTimeout(() => controller.abort(), timeout);
-                    try {
-                        const response = await fetch(url, { signal: controller.signal });
-                        clearTimeout(id);
-                        return response;
-                    } catch (error) {
-                        clearTimeout(id);
-                        throw error;
-                    }
-                };
-
-                try {
-                    // Try corsproxy.io first with 4s timeout
-                    const res = await fetchWithTimeout(`https://corsproxy.io/?${encodeURIComponent(input)}`, 4000);
-                    if (!res.ok) throw new Error();
-                    return await res.text();
-                } catch {
-                    // Fallback to allorigins with 4s timeout
-                    const res = await fetchWithTimeout(`https://api.allorigins.win/raw?url=${encodeURIComponent(input)}`, 4000);
-                    if (!res.ok) throw new Error("Redirect lookup failed");
-                    return await res.text();
-                }
-            };
-
-            resolveLink();
+            void resolveLink();
             return;
         }
 
-        // 2. Extract coordinates or unique places from standard URL/text
-        let lat: number | null = null;
-        let lng: number | null = null;
-
-        // Try exact pin coordinates !3dLAT!4dLNG first
-        const matchPin = input.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
-        if (matchPin) {
-            lat = parseFloat(matchPin[1]);
-            lng = parseFloat(matchPin[2]);
-        } else {
-            // Pattern A: @lat,lng (standard Google Maps URL view center)
-            const matchAt = input.match(/@(-?\d+\.\d+),\s*(-?\d+\.\d+)/);
-            if (matchAt) {
-                lat = parseFloat(matchAt[1]);
-                lng = parseFloat(matchAt[2]);
-            } 
-            // Pattern B: search?q=lat,lng or query=lat,lng or dir/lat,lng
-            else {
-                const matchQuery = input.match(/[?&/](?:q|query|loc|place|dir|ll|cbll|addr)=?(-?\d+\.\d+)[,\s/|;]+(-?\d+\.\d+)/);
-                if (matchQuery) {
-                    lat = parseFloat(matchQuery[1]);
-                    lng = parseFloat(matchQuery[2]);
-                }
-                // Pattern C: plain coordinates "lat, lng" (very flexible)
-                else {
-                    const matchPlain = input.match(/^[\s]*(-?\d+\.\d+)[,\s/|;]+(-?\d+\.\d+)[\s]*$/);
-                    if (matchPlain) {
-                        lat = parseFloat(matchPlain[1]);
-                        lng = parseFloat(matchPlain[2]);
-                    }
-                }
-            }
-        }
-
-        if (lat !== null && lng !== null) {
-            setFormData(prev => ({ 
-                ...prev, 
-                latitude: lat as number, 
-                longitude: lng as number,
-                mapUrl: input.startsWith('http') ? input : prev.mapUrl 
+        const directCoords = extractDirectCoords(input);
+        if (directCoords) {
+            setFormData(prev => ({
+                ...prev,
+                latitude: directCoords.lat,
+                longitude: directCoords.lng,
+                mapUrl: input.startsWith('http') ? input : prev.mapUrl,
+                city: detectCityIfEmpty(prev.city, prev.address, prev.name, directCoords.lat, directCoords.lng),
             }));
-            if (!silent) toast.success("تم تحديد الموقع تلقائياً! ✅");
+            if (!silent) toast.success('تم تحديد الموقع تلقائياً! ✅');
             return;
         }
 
-        // Pattern D: Google Maps short location code / place ID text
-        if (!input.startsWith('http') && input.length > 5) {
-            if (!silent) {
-                handleSearchAddress(input);
-            }
-            return;
+        // Only search Nominatim with non-URL place/address strings
+        if (!silent && !/^https?:\/\//i.test(input)) {
+            void handleSearchAddress(input);
+        } else if (!silent && /^https?:\/\//i.test(input)) {
+            toast.error('تعذّر قراءة إحداثيات هذا الرابط؛ حرّك الخريطة يدوياً لتحديد الموقع.');
         }
-
-        // If nothing matches and NOT silent, trigger address search
-        if (!silent) handleSearchAddress(input);
     };
+
+    const extractRef = React.useRef(handleExtractFromLink);
+    extractRef.current = handleExtractFromLink;
 
     // Automatic trigger on paste or change
     useEffect(() => {
         const timer = setTimeout(() => {
             if (mapInput.trim().length > 10) { // Only check if enough content to be a link/coords
-                handleExtractFromLink(true); // Run silently
+                extractRef.current(true); // Run silently
             }
         }, 1000); // 1 second debounce
 
@@ -357,8 +355,10 @@ const BranchForm: React.FC<BranchFormProps> = ({ branch, onSave, onClose, catego
             // Try the official Google Places/StreetView serverless API first
             const queryVal = formData.name + ' ' + (formData.address || '');
             const apiUrl = `/api/get-google-photo?query=${encodeURIComponent(queryVal)}&lat=${formData.latitude}&lng=${formData.longitude}`;
-            
-            const response = await fetch(apiUrl);
+            const idToken = await auth.currentUser?.getIdToken();
+            const response = await fetch(apiUrl, {
+                headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+            });
             if (!response.ok) throw new Error("Google Places API failed");
             
             const blob = await response.blob();
@@ -372,7 +372,7 @@ const BranchForm: React.FC<BranchFormProps> = ({ branch, onSave, onClose, catego
             setImageFile(file);
             
             toast.success("تم جلب الصورة الرسمية من قوقل ماب بنجاح! 📸", { id: toastId });
-        } catch (error: any) {
+        } catch (error: unknown) {
             console.warn("Places API failed, trying legacy scraper fallback...", error);
             try {
                 const urlToFetch = mapInput.trim() || formData.mapUrl;
@@ -397,7 +397,7 @@ const BranchForm: React.FC<BranchFormProps> = ({ branch, onSave, onClose, catego
                                 imageUrl += '=s800';
                             }
                         }
-                    } catch (e) {
+                    } catch {
                         // ignore invalid URL
                     }
 
@@ -411,7 +411,7 @@ const BranchForm: React.FC<BranchFormProps> = ({ branch, onSave, onClose, catego
                     }
                 }
                 throw new Error("Scraper failed");
-            } catch (fallbackError) {
+            } catch {
                 toast.error("فشل في جلب الصورة. تأكد من صحة الرابط أو قم بالرفع اليدوي.", { id: toastId });
             }
         } finally {
@@ -427,14 +427,9 @@ const BranchForm: React.FC<BranchFormProps> = ({ branch, onSave, onClose, catego
             return false;
         }
 
-        // Validation 2: Time Logic (end time > start time) strictly for same day assumption
-        const start = new Date(`1970-01-01T${formData.workingHours.start}:00Z`);
-        const end = new Date(`1970-01-01T${formData.workingHours.end}:00Z`);
-
-        // Handle midnight cases or crossed days if necessary, but generally we prevent end <= start
-        // unless they are 24-hours, but this is a simple check:
-        if (end <= start && formData.workingHours.end !== '00:00') {
-            toast.error('وقت الإنتهاء يجب أن يكون بعد وقت البدء.');
+        // Validation 2: Working hours check (allow 24h mode & overnight shifts ending next morning)
+        if (!isBranch24Hours(formData.workingHours) && formData.workingHours.start === formData.workingHours.end) {
+            toast.error('وقت الانتهاء يجب أن يختلف عن وقت البدء (أو اختر دوام 24 ساعة).');
             return false;
         }
 
@@ -468,14 +463,22 @@ const BranchForm: React.FC<BranchFormProps> = ({ branch, onSave, onClose, catego
                 toast.success('تم رفع الصورة بنجاح', { id: 'upload' });
             }
 
-            const dataToSave = { ...formData, imageUrl: finalImageUrl };
+            const resolvedCity = formData.city?.trim() && formData.city.trim() !== 'أخرى'
+                ? formData.city.trim()
+                : extractCityFromAddress(formData.address, formData.name, formData.latitude, formData.longitude);
+
+            const dataToSave = {
+                ...formData,
+                city: resolvedCity !== 'أخرى' ? resolvedCity : (formData.city || ''),
+                imageUrl: finalImageUrl,
+            };
 
             if (branch) {
                 onSave({ ...dataToSave, id: branch.id } as Branch);
             } else {
-                onSave(dataToSave as any); // Cast because Omit<Branch, 'id'> expects categories properly
+                onSave(dataToSave as Omit<Branch, 'id'>);
             }
-        } catch (error) {
+        } catch {
             toast.error('حدث خطأ أثناء حفظ الفرع. جرب لاحقاً.', { id: 'upload' });
         } finally {
             setIsSaving(false);
@@ -519,7 +522,7 @@ const BranchForm: React.FC<BranchFormProps> = ({ branch, onSave, onClose, catego
                                 }}
                                 style={{ width: '100%', padding: '0.85rem', borderRadius: '10px', border: '1px solid var(--border-color)', background: 'var(--bg-color)', color: 'var(--text-primary)', outline: 'none', appearance: 'none' }}>
                                 <option value="" disabled>اختر المدينة</option>
-                                {SAUDI_CITIES.map(city => (
+                                {cityOptions.map(city => (
                                     <option key={city} value={city}>{city}</option>
                                 ))}
                                 <option value="other">أخرى (إضافة يدوية)</option>
@@ -559,7 +562,7 @@ const BranchForm: React.FC<BranchFormProps> = ({ branch, onSave, onClose, catego
                                     style={{ width: '100%', padding: '0.85rem 2.5rem 0.85rem 0.85rem', borderRadius: '10px', border: '1px solid var(--border-color)', background: 'var(--surface-color)', fontSize: '14px', outline: 'none' }} 
                                 />
                             </div>
-                            <div style={{ display: 'contents' } as any}>
+                            <div style={{ display: 'contents' }}>
                                 <button 
                                     type="button" 
                                     onClick={() => handleExtractFromLink(false)} 
@@ -702,16 +705,158 @@ const BranchForm: React.FC<BranchFormProps> = ({ branch, onSave, onClose, catego
                         </div>
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                        <div>
-                            <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 600, fontSize: '0.9rem' }}>وقت البدء</label>
-                            <input required type="time" name="start" value={formData.workingHours.start} onChange={handleChange}
-                                style={{ width: '100%', padding: '0.85rem', borderRadius: '10px', border: '1px solid var(--border-color)', background: 'var(--bg-color)', color: 'var(--text-primary)', outline: 'none' }} />
+                    {/* Simplified Branch Working Hours + 24 Hours Support */}
+                    <div style={{ background: 'var(--bg-color)', padding: '1rem', borderRadius: '14px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <label style={{ margin: 0, fontWeight: 800, fontSize: '0.92rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                <Clock size={17} color="var(--primary-color)" /> ساعات دوام الفرع
+                            </label>
+                            <div className="segmented-toggle" style={{ height: '36px' }}>
+                                <button
+                                    type="button"
+                                    className={`toggle-btn ${!isBranch24Hours(formData.workingHours) ? 'active' : ''}`}
+                                    style={{ fontSize: '12px', padding: '0 10px' }}
+                                    onClick={() =>
+                                        setFormData(prev => ({
+                                            ...prev,
+                                            workingHours: {
+                                                start: prev.workingHours.start === '00:00' && prev.workingHours.is24Hours ? '08:00' : prev.workingHours.start,
+                                                end: prev.workingHours.end === '23:59' && prev.workingHours.is24Hours ? '22:00' : prev.workingHours.end,
+                                                is24Hours: false,
+                                            },
+                                        }))
+                                    }
+                                >
+                                    دوام محدد
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`toggle-btn ${isBranch24Hours(formData.workingHours) ? 'active' : ''}`}
+                                    style={{ fontSize: '12px', padding: '0 10px' }}
+                                    onClick={() =>
+                                        setFormData(prev => ({
+                                            ...prev,
+                                            workingHours: { start: '00:00', end: '23:59', is24Hours: true },
+                                        }))
+                                    }
+                                >
+                                    24 ساعة (24/7)
+                                </button>
+                            </div>
                         </div>
-                        <div>
-                            <label style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 600, fontSize: '0.9rem' }}>وقت الإنتهاء</label>
-                            <input required type="time" name="end" value={formData.workingHours.end} onChange={handleChange}
-                                style={{ width: '100%', padding: '0.85rem', borderRadius: '10px', border: '1px solid var(--border-color)', background: 'var(--bg-color)', color: 'var(--text-primary)', outline: 'none' }} />
+
+                        {/* Quick One-Tap Presets */}
+                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                            {SCHEDULE_PRESETS.map((preset) => {
+                                const isActive = preset.is24Hours
+                                    ? isBranch24Hours(formData.workingHours)
+                                    : !isBranch24Hours(formData.workingHours) &&
+                                      formData.workingHours.start === preset.start &&
+                                      formData.workingHours.end === preset.end;
+                                return (
+                                    <button
+                                        key={preset.label}
+                                        type="button"
+                                        onClick={() =>
+                                            setFormData(prev => ({
+                                                ...prev,
+                                                workingHours: {
+                                                    start: preset.start,
+                                                    end: preset.end,
+                                                    is24Hours: Boolean(preset.is24Hours),
+                                                },
+                                            }))
+                                        }
+                                        style={{
+                                            padding: '5px 10px',
+                                            borderRadius: '999px',
+                                            fontSize: '11.5px',
+                                            fontWeight: 800,
+                                            border: `1px solid ${isActive ? 'var(--primary-color)' : 'var(--border-color)'}`,
+                                            background: isActive ? 'rgba(37, 99, 235, 0.14)' : 'var(--surface-color)',
+                                            color: isActive ? 'var(--primary-color)' : 'var(--text-secondary)',
+                                            cursor: 'pointer',
+                                        }}
+                                    >
+                                        {preset.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+
+                        {isBranch24Hours(formData.workingHours) ? (
+                            <div style={{ padding: '10px 12px', borderRadius: '10px', background: 'rgba(16, 185, 129, 0.12)', border: '1px solid rgba(16, 185, 129, 0.3)', color: 'var(--success)', fontWeight: 800, fontSize: '13px', textAlign: 'center' }}>
+                                ✅ هذا الفرع يعمل طوال اليوم (مفتوح 24 ساعة - 24/7)
+                            </div>
+                        ) : (
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '10px' }}>
+                                {([
+                                    { key: 'start' as const, title: 'وقت الفتح (البدء)' },
+                                    { key: 'end' as const, title: 'وقت الإغلاق (الانتهاء)' },
+                                ]).map(({ key, title }) => {
+                                    const current = formData.workingHours[key];
+                                    const parts = parse24hTo12hParts(current);
+                                    const applyParts = (nextHour12: number, nextMin: string, nextPeriod: 'AM' | 'PM') => {
+                                        const val24 = parts12hTo24h(nextHour12, nextMin, nextPeriod);
+                                        setFormData(prev => ({
+                                            ...prev,
+                                            workingHours: { ...prev.workingHours, [key]: val24, is24Hours: false },
+                                        }));
+                                    };
+                                    return (
+                                        <div key={key} style={{ background: 'var(--surface-color)', border: '1px solid var(--border-color)', borderRadius: '11px', padding: '10px' }}>
+                                            <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-secondary)', marginBottom: '6px' }}>{title}</div>
+                                            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                                <select
+                                                    value={parts.hour12}
+                                                    onChange={(e) => applyParts(Number(e.target.value), parts.minute, parts.period)}
+                                                    aria-label={`${title} الساعة`}
+                                                    style={{ flex: 1, padding: '8px 6px', borderRadius: '9px', border: '1px solid var(--border-color)', background: 'var(--bg-color)', color: 'var(--text-primary)', fontWeight: 800, fontSize: '13.5px' }}
+                                                >
+                                                    {HOURS_12.map(h => (
+                                                        <option key={h} value={h}>{h}</option>
+                                                    ))}
+                                                </select>
+                                                <span style={{ fontWeight: 900 }}>:</span>
+                                                <select
+                                                    value={parts.minute}
+                                                    onChange={(e) => applyParts(parts.hour12, e.target.value, parts.period)}
+                                                    aria-label={`${title} الدقائق`}
+                                                    style={{ flex: 1, padding: '8px 6px', borderRadius: '9px', border: '1px solid var(--border-color)', background: 'var(--bg-color)', color: 'var(--text-primary)', fontWeight: 800, fontSize: '13.5px' }}
+                                                >
+                                                    {QUARTER_MINUTES.map(m => (
+                                                        <option key={m} value={m}>{m}</option>
+                                                    ))}
+                                                </select>
+                                                <div style={{ display: 'flex', borderRadius: '9px', overflow: 'hidden', border: '1px solid var(--border-color)' }}>
+                                                    {(['AM', 'PM'] as const).map(p => (
+                                                        <button
+                                                            key={p}
+                                                            type="button"
+                                                            onClick={() => applyParts(parts.hour12, parts.minute, p)}
+                                                            style={{
+                                                                padding: '8px 9px',
+                                                                border: 'none',
+                                                                fontSize: '12px',
+                                                                fontWeight: 800,
+                                                                cursor: 'pointer',
+                                                                background: parts.period === p ? 'var(--primary-color)' : 'var(--bg-color)',
+                                                                color: parts.period === p ? '#fff' : 'var(--text-secondary)',
+                                                            }}
+                                                        >
+                                                            {p === 'AM' ? 'ص' : 'م'}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        )}
+
+                        <div style={{ fontSize: '12px', color: 'var(--text-secondary)', fontWeight: 700, textAlign: 'center' }}>
+                            المعاينة للعملاء: <strong style={{ color: 'var(--text-primary)' }}>{formatWorkingHoursLabel(formData.workingHours, 'ar')}</strong>
                         </div>
                     </div>
 

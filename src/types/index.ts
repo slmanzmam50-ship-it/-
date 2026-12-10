@@ -5,6 +5,7 @@ export type CongestionLevel = 'متاح' | 'متوسط' | 'مزدحم';
 export interface WorkingHours {
     start: string; // e.g., "08:00"
     end: string;   // e.g., "22:00"
+    is24Hours?: boolean;
 }
 
 export interface Branch {
@@ -20,12 +21,13 @@ export interface Branch {
     phone: string;
     mapUrl?: string; // Original Google Maps link or source
     imageUrl?: string; // Photo of the branch
-    maxCapacity?: number; 
-    actualLoad?: number;  
+    maxCapacity?: number;
+    actualLoad?: number;
     managerName?: string;
     username?: string;
     password?: string;
     email?: string; // Auto-generated for Firebase Auth
+    authUid?: string;
 }
 
 export interface NavigationIntent {
@@ -71,6 +73,7 @@ export interface CompanyAccount {
     username?: string;
     password?: string;
     email?: string; // Auto-generated for Firebase Auth
+    authUid?: string;
     hiddenBranchIds?: string[];
 }
 
@@ -82,7 +85,6 @@ export interface OperatingCompany {
     createdAt: number;
 }
 
-
 export type WorkerServiceType = 'غسيل' | 'تغيير زيت' | 'بنشر' | 'ميكانيكا' | 'كهرباء' | 'تلميع' | 'أخرى';
 
 export interface Worker {
@@ -92,6 +94,7 @@ export interface Worker {
     username: string;
     password?: string;
     email?: string;
+    authUid?: string;
     isActive: boolean;
     role?: 'worker' | 'supervisor';
     canManageSafe?: boolean;
@@ -138,4 +141,101 @@ export interface SafeTransaction {
     description: string;
     addedBy: 'admin' | 'supervisor';
     createdAt: number;
+}
+
+export type PriceCategory = 'زيوت' | 'كفرات' | 'خدمات';
+
+export interface PricingCompany {
+    id: string;
+    name: string;
+    notes?: string;
+    createdAt: number;
+}
+
+export interface PriceProduct {
+    id: string;
+    name: string;
+    category: PriceCategory | string;
+    sku?: string;
+    createdAt: number;
+}
+
+export interface CompanyProductPrice {
+    id: string;
+    companyId: string;
+    companyName: string;
+    productId: string;
+    productName: string;
+    category: PriceCategory | string;
+    tierLabel: string;
+    price: number;
+    includesVat: boolean;
+    notes?: string;
+    updatedAt: number;
+}
+
+export type PriceAuditAction = 'create' | 'update' | 'delete' | 'bulk_import' | 'undo';
+export type PriceAuditSource = 'ai_chat' | 'ai_live' | 'vision' | 'manual' | 'excel';
+
+export interface PriceAuditLog {
+    id: string;
+    action: PriceAuditAction;
+    source: PriceAuditSource;
+    companyName: string;
+    productName: string;
+    category?: string;
+    tierLabel?: string;
+    priceId?: string;
+    previousSnapshot?: CompanyProductPrice | null;
+    newSnapshot?: CompanyProductPrice | null;
+    summary: string;
+    createdAt: number;
+    revertedAt?: number;
+}
+
+export type AdminTabId =
+    | 'branches'
+    | 'companies-op'
+    | 'categories'
+    | 'companies'
+    | 'company_prices'
+    | 'requests'
+    | 'analytics'
+    | 'staff'
+    | 'settings'
+    | 'workers'
+    | 'expenses'
+    | 'debts'
+    | 'safes'
+    | 'bus_safes';
+
+export type AdminPermission =
+    | '*'
+    | 'branches'
+    | 'companies-op'
+    | 'categories'
+    | 'companies'
+    | 'requests'
+    | 'company_prices_read'
+    | 'company_prices_write'
+    | 'workers'
+    | 'safes'
+    | 'bus_safes'
+    | 'expenses'
+    | 'debts'
+    | 'analytics'
+    | 'settings';
+
+export interface StaffAccount {
+    id: string;
+    name: string;
+    username: string;
+    password?: string;
+    email?: string;
+    authUid?: string;
+    permissions: AdminPermission[];
+    isActive: boolean;
+    notes?: string;
+    createdAt: number;
+    updatedAt?: number;
 }

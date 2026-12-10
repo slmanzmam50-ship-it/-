@@ -1,10 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LogOut, Plus, Wallet, Bus, CheckCircle, TrendingUp, TrendingDown, CreditCard, Coins, FileText, FileX, BookOpen, Activity } from 'lucide-react';
 import toast from 'react-hot-toast';
 import type { Worker, WorkerOperation } from '../types';
-import { db } from '../services/firebase';
+import { db, auth } from '../services/firebase';
 import { doc, onSnapshot } from 'firebase/firestore';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { subscribeToWorkerOperationsByWorker, addWorkerOperation } from '../services/storage';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import SupervisorBranchView from '../components/SupervisorBranchView';
@@ -31,21 +32,25 @@ const WorkerDashboard: React.FC = () => {
     const [activeTab, setActiveTab] = useState<'register' | 'branch' | 'safe' | 'bus_safe'>('register');
     const [timeFilter, setTimeFilter] = useState<'today' | 'week' | 'month' | 'year'>('month');
 
+    interface BeforeInstallPromptEvent extends Event {
+        prompt: () => Promise<void>;
+        userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+    }
+    type WindowWithPwa = Window & { __pwaInstallPrompt?: BeforeInstallPromptEvent | null };
+
     // PWA Install Banner
-    const isStandalone = window.matchMedia('(display-mode: standalone)').matches || (window.navigator as any).standalone;
+    const isStandalone = window.matchMedia('(display-mode: standalone)').matches || !!(window.navigator as Navigator & { standalone?: boolean }).standalone;
     const isIos = /iphone|ipad|ipod/.test(window.navigator.userAgent.toLowerCase());
-    const [installPrompt, setInstallPrompt] = useState<any>(() => (window as any).__pwaInstallPrompt || null);
+    const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(() => (window as WindowWithPwa).__pwaInstallPrompt || null);
     const [showInstallBanner, setShowInstallBanner] = useState(!isStandalone);
 
-    // Force LIGHT theme for workers (they work in sunlight)
+    // Force LIGHT theme for workers (they work in sunlight) without overwriting user preference
     useEffect(() => {
+        const previousTheme = localStorage.getItem('theme') || 'light';
         document.documentElement.classList.add('light');
         document.documentElement.classList.remove('dark');
-        localStorage.setItem('theme', 'light');
         return () => {
-            // Restore original theme on unmount (when leaving worker page)
-            const savedTheme = localStorage.getItem('theme') || 'light';
-            if (savedTheme === 'dark') {
+            if (previousTheme === 'dark') {
                 document.documentElement.classList.add('dark');
                 document.documentElement.classList.remove('light');
             }
@@ -53,17 +58,20 @@ const WorkerDashboard: React.FC = () => {
     }, []);
 
     useEffect(() => {
-        if (isStandalone) { setShowInstallBanner(false); return; }
+        if (isStandalone) {
+            const t = setTimeout(() => setShowInstallBanner(false), 0);
+            return () => clearTimeout(t);
+        }
 
-        const applyPrompt = (prompt: any) => {
+        const applyPrompt = (prompt: BeforeInstallPromptEvent) => {
             setInstallPrompt(prompt);
             // Auto-show the native install popup after 1.5s
             setTimeout(() => {
                 prompt.prompt();
-                prompt.userChoice.then((choice: any) => {
+                prompt.userChoice.then((choice) => {
                     if (choice.outcome === 'accepted') {
                         setShowInstallBanner(false);
-                        (window as any).__pwaInstallPrompt = null;
+                        (window as WindowWithPwa).__pwaInstallPrompt = null;
                     }
                     setInstallPrompt(null);
                 });
@@ -71,70 +79,101 @@ const WorkerDashboard: React.FC = () => {
         };
 
         // Already captured before React mounted
-        if ((window as any).__pwaInstallPrompt) {
-            applyPrompt((window as any).__pwaInstallPrompt);
+        const existingPrompt = (window as WindowWithPwa).__pwaInstallPrompt;
+        if (existingPrompt) {
+            applyPrompt(existingPrompt);
         }
 
         // Listen if it fires after React mounts
-        const handler = (e: CustomEvent) => applyPrompt(e.detail);
-        window.addEventListener('pwaPromptReady', handler as EventListener);
-        return () => window.removeEventListener('pwaPromptReady', handler as EventListener);
+        const handler = (e: Event) => {
+            const ce = e as CustomEvent<BeforeInstallPromptEvent>;
+            if (ce.detail) applyPrompt(ce.detail);
+        };
+        window.addEventListener('pwaPromptReady', handler);
+        return () => window.removeEventListener('pwaPromptReady', handler);
     }, [isStandalone]);
 
     const handleInstallApp = async () => {
         if (installPrompt) {
-            installPrompt.prompt();
+            await installPrompt.prompt();
             const { outcome } = await installPrompt.userChoice;
             if (outcome === 'accepted') {
                 setShowInstallBanner(false);
-                (window as any).__pwaInstallPrompt = null;
+                (window as WindowWithPwa).__pwaInstallPrompt = null;
             }
             setInstallPrompt(null);
         }
         setShowInstallBanner(false);
     };
 
+    const handleLogout = useCallback(async () => {
+        try {
+            await signOut(auth);
+        } catch {
+            // ignore signOut errors
+        }
+        localStorage.removeItem('logged_worker_id');
+        localStorage.removeItem('worker_session_token');
+        navigate('/login?type=worker');
+    }, [navigate]);
+
     useEffect(() => {
         const workerId = localStorage.getItem('logged_worker_id');
         const token = localStorage.getItem('worker_session_token');
-        
+
         if (!workerId || !token) {
             navigate('/login?type=worker');
             return;
         }
 
-        const unsubWorkerDoc = onSnapshot(doc(db, 'workers', workerId), (docSnap) => {
-            if (docSnap.exists()) {
-                const w = { id: docSnap.id, ...docSnap.data() } as Worker;
-                if (w.isActive === false) {
-                    toast.error('تم أرشفة هذا الحساب ولا يمكن استخدامه');
+        let unsubWorkerDoc: (() => void) | undefined;
+        let unsubscribeOps: (() => void) | undefined;
+
+        const unsubAuth = onAuthStateChanged(auth, async (currentUser) => {
+            if (!currentUser) {
+                handleLogout();
+                return;
+            }
+            try {
+                const tokenResult = await currentUser.getIdTokenResult();
+                if (tokenResult.claims.role !== 'worker' || tokenResult.claims.workerId !== workerId) {
                     handleLogout();
                     return;
                 }
-                setWorker(w);
-            } else {
+            } catch {
                 handleLogout();
+                return;
             }
-        }, (error) => {
-            console.error("Error loading worker:", error);
-        });
 
-        // Subscribe to operations
-        const unsubscribe = subscribeToWorkerOperationsByWorker(workerId, (ops) => {
-            setOperations(ops);
+            if (!unsubWorkerDoc) {
+                unsubWorkerDoc = onSnapshot(doc(db, 'workers', workerId), (docSnap) => {
+                    if (docSnap.exists()) {
+                        const w = { id: docSnap.id, ...docSnap.data() } as Worker;
+                        if (w.isActive === false) {
+                            toast.error('تم أرشفة هذا الحساب ولا يمكن استخدامه');
+                            handleLogout();
+                            return;
+                        }
+                        setWorker(w);
+                    } else {
+                        handleLogout();
+                    }
+                }, (error) => {
+                    console.error('Error loading worker:', error);
+                });
+
+                unsubscribeOps = subscribeToWorkerOperationsByWorker(workerId, (ops) => {
+                    setOperations(ops);
+                });
+            }
         });
 
         return () => {
-            unsubWorkerDoc();
-            unsubscribe();
+            unsubAuth();
+            if (unsubWorkerDoc) unsubWorkerDoc();
+            if (unsubscribeOps) unsubscribeOps();
         };
-    }, [navigate]);
-
-    const handleLogout = () => {
-        localStorage.removeItem('logged_worker_id');
-        localStorage.removeItem('worker_session_token');
-        navigate('/login?type=worker');
-    };
+    }, [navigate, handleLogout]);
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -293,27 +332,27 @@ const WorkerDashboard: React.FC = () => {
             )}
 
             {(worker?.role === 'supervisor' || worker?.canManageSafe || worker?.canManageBusSafe) && (
-                <div style={{ display: 'flex', gap: '8px', marginBottom: '24px', background: 'var(--bg-color)', padding: '6px', borderRadius: '16px', flexWrap: 'wrap' }}>
-                    <button onClick={() => setActiveTab('register')} style={{ flex: 1, minWidth: '100px', padding: '12px', borderRadius: '12px', border: 'none', background: activeTab === 'register' ? 'var(--primary-color)' : 'transparent', color: activeTab === 'register' ? 'white' : 'var(--text-secondary)', fontWeight: 700, cursor: 'pointer', transition: '0.2s', fontSize: '13px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
-                        <FileText size={20} />
-                        تسجيل فواتيري
+                <div className="worker-tabs-bar">
+                    <button onClick={() => setActiveTab('register')} className={`worker-tab-btn ${activeTab === 'register' ? 'active' : ''}`} style={{ '--tab-active-bg': 'var(--grad-primary)' } as React.CSSProperties}>
+                        <FileText size={18} />
+                        <span>تسجيل فواتيري</span>
                     </button>
                     {worker?.role === 'supervisor' && (
-                        <button onClick={() => setActiveTab('branch')} style={{ flex: 1, minWidth: '100px', padding: '12px', borderRadius: '12px', border: 'none', background: activeTab === 'branch' ? '#8b5cf6' : 'transparent', color: activeTab === 'branch' ? 'white' : 'var(--text-secondary)', fontWeight: 700, cursor: 'pointer', transition: '0.2s', fontSize: '13px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
-                            <Activity size={20} />
-                            موازنة الفرع
+                        <button onClick={() => setActiveTab('branch')} className={`worker-tab-btn ${activeTab === 'branch' ? 'active' : ''}`} style={{ '--tab-active-bg': 'linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%)' } as React.CSSProperties}>
+                            <Activity size={18} />
+                            <span>موازنة الفرع</span>
                         </button>
                     )}
                     {worker?.canManageSafe && (
-                        <button onClick={() => setActiveTab('safe')} style={{ flex: 1, minWidth: '100px', padding: '12px', borderRadius: '12px', border: 'none', background: activeTab === 'safe' ? '#f97316' : 'transparent', color: activeTab === 'safe' ? 'white' : 'var(--text-secondary)', fontWeight: 700, cursor: 'pointer', transition: '0.2s', fontSize: '13px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
-                            <Wallet size={20} />
-                            الصندوق
+                        <button onClick={() => setActiveTab('safe')} className={`worker-tab-btn ${activeTab === 'safe' ? 'active' : ''}`} style={{ '--tab-active-bg': 'linear-gradient(135deg, #f97316 0%, #ea580c 100%)' } as React.CSSProperties}>
+                            <Wallet size={18} />
+                            <span>الصندوق</span>
                         </button>
                     )}
                     {worker?.canManageBusSafe && (
-                        <button onClick={() => setActiveTab('bus_safe')} style={{ flex: 1, minWidth: '100px', padding: '12px', borderRadius: '12px', border: 'none', background: activeTab === 'bus_safe' ? 'var(--accent-orange)' : 'transparent', color: activeTab === 'bus_safe' ? 'white' : 'var(--text-secondary)', fontWeight: 700, cursor: 'pointer', transition: '0.2s', fontSize: '13px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
-                            <Bus size={20} />
-                            الباص
+                        <button onClick={() => setActiveTab('bus_safe')} className={`worker-tab-btn ${activeTab === 'bus_safe' ? 'active' : ''}`} style={{ '--tab-active-bg': 'var(--grad-accent)' } as React.CSSProperties}>
+                            <Bus size={18} />
+                            <span>الباص</span>
                         </button>
                     )}
                 </div>
@@ -330,10 +369,10 @@ const WorkerDashboard: React.FC = () => {
                     <BusSafeView branchId={worker.branchId} role="supervisor" branches={[]} canEditSafe={worker.canEditSafe} />
                 </div>
             ) : (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '2rem' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '1.25rem' }}>
                 
                 {/* Form Section */}
-                <div style={{ background: 'white', padding: '1rem', borderRadius: '24px', boxShadow: '0 4px 20px rgba(0,0,0,0.05)' }}>
+                <div style={{ background: 'var(--surface-color)', border: '1px solid var(--border-color)', padding: '1.1rem', borderRadius: '20px', boxShadow: 'var(--shadow-sm)' }}>
                     <div style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem' }}>
                         <button 
                             onClick={() => setIsExpense(false)}
@@ -427,7 +466,7 @@ const WorkerDashboard: React.FC = () => {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <h2 style={{ fontSize: '18px', margin: 0, fontWeight: 800 }}>إحصائيات الأداء</h2>
-                        <select value={timeFilter} onChange={e => setTimeFilter(e.target.value as any)} style={{ padding: '8px 16px', borderRadius: '12px', border: '1px solid var(--border-color)', outline: 'none', background: 'white', fontWeight: 700 }}>
+                        <select value={timeFilter} onChange={e => setTimeFilter(e.target.value as 'today' | 'week' | 'month' | 'year')} style={{ padding: '8px 16px', borderRadius: '12px', border: '1px solid var(--border-color)', outline: 'none', background: 'white', fontWeight: 700 }}>
                             <option value="today">اليوم</option>
                             <option value="week">هذا الأسبوع</option>
                             <option value="month">هذا الشهر</option>

@@ -2,70 +2,217 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Companies Collection
-    match /company_accounts/{companyId} {
-      allow read: if true;
-      allow write: if request.auth != null;
+    function isSignedIn() {
+      return request.auth != null;
     }
 
-    // Branches Collection
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.role == 'admin';
+    }
+
+    function isSuperAdmin() {
+      return isAdmin()
+        && (
+          !('isStaff' in request.auth.token)
+          || request.auth.token.isStaff != true
+          || ('perms' in request.auth.token && '*' in request.auth.token.perms)
+        );
+    }
+
+    function hasPerm(perm) {
+      return isSuperAdmin()
+        || (isAdmin() && 'perms' in request.auth.token && perm in request.auth.token.perms);
+    }
+
+    function isCompany(companyId) {
+      return isSignedIn() && request.auth.token.role == 'company' && request.auth.token.companyId == companyId;
+    }
+
+    function isBranch(branchId) {
+      return isSignedIn() && request.auth.token.role == 'branch' && request.auth.token.branchId == branchId;
+    }
+
+    function isWorker() {
+      return isSignedIn() && request.auth.token.role == 'worker';
+    }
+
+    function isSupervisor() {
+      return isWorker() && request.auth.token.workerRole == 'supervisor';
+    }
+
+    function isDriverRatingUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rating', 'ratingComment', 'ratedAt'])
+        && (!('rating' in resource.data) || resource.data.rating == null)
+        && request.resource.data.rating is number
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5;
+    }
+
+    // Company Accounts (protected - login goes through /api/auth-login)
+    match /company_accounts/{companyId} {
+      allow read: if hasPerm('companies') || hasPerm('requests') || hasPerm('analytics') || isCompany(companyId);
+      allow write: if hasPerm('companies');
+    }
+
+    // Branches (public map directory - no secrets stored)
     match /branches/{branchId} {
       allow read: if true;
-      allow write: if request.auth != null;
+      allow write: if hasPerm('branches');
     }
 
-    // Service Requests Collection
+    // Service Requests (single-doc get by unguessable ID for QR/driver links; list restricted by role)
     match /service_requests/{requestId} {
-      allow read: if true;
-      allow write: if request.auth != null;
+      allow get: if true;
+      allow list: if hasPerm('requests')
+        || hasPerm('analytics')
+        || hasPerm('companies')
+        || (isSignedIn() && request.auth.token.role == 'company' && resource.data.companyId == request.auth.token.companyId)
+        || (isSignedIn() && request.auth.token.role == 'branch' && (
+          request.auth.token.branchId in resource.data.targetBranchIds
+          || 'all' in resource.data.targetBranchIds
+          || resource.data.branchId == request.auth.token.branchId
+        ));
+      allow create: if hasPerm('requests') || isCompany(request.resource.data.companyId);
+      allow update: if hasPerm('requests')
+        || hasPerm('settings')
+        || isCompany(resource.data.companyId)
+        || (isSignedIn() && request.auth.token.role == 'branch' && (
+          request.auth.token.branchId in resource.data.targetBranchIds
+          || 'all' in resource.data.targetBranchIds
+          || resource.data.status == 'transferred'
+        ))
+        || isDriverRatingUpdate();
+      allow delete: if hasPerm('requests') || hasPerm('settings') || isCompany(resource.data.companyId);
     }
 
-    // Categories Collection
+    // Categories & Operating Companies (public directory)
     match /categories/{categoryId} {
       allow read: if true;
-      allow write: if request.auth != null;
+      allow write: if hasPerm('categories');
     }
 
-    // Navigation Intents
-    match /active_navigators/{intentId} {
-      allow read: if true;
-      allow write: if request.auth != null;
-    }
-
-    // Operating Companies
     match /operating_companies/{companyId} {
       allow read: if true;
-      allow write: if request.auth != null;
+      allow write: if hasPerm('companies-op');
     }
 
-    // Workers
-    match /workers/{workerId} {
+    // Navigation Intents (public map congestion tracking)
+    match /active_navigators/{intentId} {
       allow read: if true;
-      allow write: if request.auth != null;
+      allow create: if request.resource.data.keys().hasAll(['id', 'branchId', 'createdAt', 'etaMinutes', 'expiresAt'])
+        && request.resource.data.etaMinutes is number
+        && request.resource.data.etaMinutes >= 1
+        && request.resource.data.etaMinutes <= 600;
+      allow update, delete: if isSuperAdmin();
+    }
+
+    // Workers (protected - login goes through /api/auth-login)
+    match /workers/{workerId} {
+      allow get: if hasPerm('workers')
+        || hasPerm('expenses')
+        || hasPerm('debts')
+        || (isWorker() && request.auth.token.workerId == workerId)
+        || (isSupervisor() && resource.data.branchId == request.auth.token.branchId);
+      allow list: if hasPerm('workers')
+        || hasPerm('expenses')
+        || hasPerm('debts')
+        || (isSupervisor() && resource.data.branchId == request.auth.token.branchId);
+      allow write: if hasPerm('workers');
     }
 
     // Worker Operations
     match /worker_operations/{operationId} {
-      allow read: if true;
-      allow write: if true; // Operations can be added by workers who are not firebase auth users
+      allow read: if hasPerm('workers')
+        || hasPerm('expenses')
+        || hasPerm('debts')
+        || hasPerm('settings')
+        || (isWorker() && resource.data.workerId == request.auth.token.workerId)
+        || (isSupervisor() && resource.data.branchId == request.auth.token.branchId);
+      allow create: if hasPerm('workers')
+        || hasPerm('debts')
+        || (isWorker()
+          && request.resource.data.workerId == request.auth.token.workerId
+          && request.resource.data.branchId == request.auth.token.branchId);
+      allow update, delete: if hasPerm('workers') || hasPerm('expenses') || hasPerm('debts');
     }
 
-    // Safe Transactions
+    // Branch Safe Transactions
     match /safe_transactions/{transactionId} {
-      allow read: if true;
-      allow write: if true; // Transactions can be added/edited by workers
+      allow read: if hasPerm('safes')
+        || (isWorker() && (request.auth.token.canManageSafe == true || isSupervisor()) && resource.data.branchId == request.auth.token.branchId);
+      allow create: if hasPerm('safes')
+        || (isWorker() && (request.auth.token.canManageSafe == true || isSupervisor()) && request.resource.data.branchId == request.auth.token.branchId);
+      allow update, delete: if hasPerm('safes')
+        || (isWorker() && request.auth.token.canEditSafe == true && resource.data.branchId == request.auth.token.branchId);
     }
-    
+
     // Bus Safe Transactions
     match /bus_safe_transactions/{transactionId} {
-      allow read: if true;
-      allow write: if true;
+      allow read: if hasPerm('bus_safes')
+        || (isWorker() && request.auth.token.canManageBusSafe == true && resource.data.branchId == request.auth.token.branchId);
+      allow create: if hasPerm('bus_safes')
+        || (isWorker() && request.auth.token.canManageBusSafe == true && request.resource.data.branchId == request.auth.token.branchId);
+      allow update, delete: if hasPerm('bus_safes')
+        || (isWorker() && request.auth.token.canManageBusSafe == true && request.auth.token.canEditSafe == true && resource.data.branchId == request.auth.token.branchId);
     }
-    
+
     // Reconciliations
-    match /reconciliations/{transactionId} {
-      allow read: if true;
-      allow write: if true;
+    match /reconciliations/{recId} {
+      allow read: if hasPerm('workers') || hasPerm('expenses') || hasPerm('safes')
+        || (isSupervisor() && resource.data.branchId == request.auth.token.branchId);
+      allow create: if hasPerm('workers')
+        || (isSupervisor() && request.resource.data.branchId == request.auth.token.branchId);
+      allow update, delete: if isSuperAdmin();
+    }
+
+    // Company Pricing Catalog & Matrix (Write restricted to company_prices_write / Super Admin)
+    match /pricing_companies/{companyId} {
+      allow read: if hasPerm('company_prices_read')
+        || hasPerm('company_prices_write')
+        || (isSignedIn() && request.auth.token.role == 'branch')
+        || isSupervisor();
+      allow write: if hasPerm('company_prices_write');
+    }
+
+    match /price_products/{productId} {
+      allow read: if hasPerm('company_prices_read')
+        || hasPerm('company_prices_write')
+        || (isSignedIn() && request.auth.token.role == 'branch')
+        || isSupervisor();
+      allow write: if hasPerm('company_prices_write');
+    }
+
+    match /company_prices/{priceId} {
+      allow read: if hasPerm('company_prices_read')
+        || hasPerm('company_prices_write')
+        || (isSignedIn() && request.auth.token.role == 'branch')
+        || isSupervisor();
+      allow write: if hasPerm('company_prices_write');
+    }
+
+    // Single-document pricing catalog cache for ultra-low Firestore reads
+    match /pricing_catalog_cache/{docId} {
+      allow read: if hasPerm('company_prices_read')
+        || hasPerm('company_prices_write')
+        || (isSignedIn() && request.auth.token.role == 'branch')
+        || isSupervisor();
+      allow write: if hasPerm('company_prices_write');
+    }
+
+    // Price change audit log & undo history
+    match /price_audit_logs/{logId} {
+      allow read: if hasPerm('company_prices_read') || hasPerm('company_prices_write');
+      allow write: if hasPerm('company_prices_write');
+    }
+
+    // Admin Staff Accounts & Custom Permissions (Super Admin only)
+    match /admin_staff/{staffId} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    // Internal connection test doc
+    match /_connection_test/{docId} {
+      allow read, write: if isSuperAdmin();
     }
   }
 }

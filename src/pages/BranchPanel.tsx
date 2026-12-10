@@ -1,10 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { Navigate } from 'react-router-dom';
 import { updateServiceRequestStatus, validateBranchSession, subscribeToBranch, subscribeToBranchRequests } from '../services/storage';
+import { useBackTrap } from '../hooks/useBackTrap';
 import type { Branch, ServiceRequest } from '../types';
-import { Search, CheckCircle, Clock, AlertTriangle, QrCode, X, Loader2, ArrowLeftRight, Ban, History, ArrowRight } from 'lucide-react';
+import { Search, CheckCircle, Clock, AlertTriangle, QrCode, X, Loader2, ArrowLeftRight, Ban, History, ArrowRight, Tag } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { Html5Qrcode } from 'html5-qrcode';
+import type { Html5Qrcode } from 'html5-qrcode';
+
+const CompanyPricesView = React.lazy(() => import('../components/CompanyPricesView'));
 
 const BranchPanel: React.FC = () => {
     const [requests, setRequests] = useState<ServiceRequest[]>([]);
@@ -26,7 +29,7 @@ const BranchPanel: React.FC = () => {
     const [isLoading, setIsLoading] = useState(true);
 
     // Tabs and history logs state
-    const [activeTab, setActiveTab] = useState<'search' | 'today' | 'history' | null>(null);
+    const [activeTab, setActiveTab] = useState<'search' | 'today' | 'history' | 'prices' | null>(null);
     const [historySearchQuery, setHistorySearchQuery] = useState('');
     const [historyStatusFilter, setHistoryStatusFilter] = useState<'all' | 'completed' | 'rejected' | 'transferred' | 'partial'>('all');
     const [showPermissionsBanner, setShowPermissionsBanner] = useState(() => {
@@ -40,7 +43,7 @@ const BranchPanel: React.FC = () => {
                 const geoStatus = await navigator.permissions.query({ name: 'geolocation' });
                 let camStatusState = 'prompt';
                 try {
-                    const camStatus = await navigator.permissions.query({ name: 'camera' as any });
+                    const camStatus = await navigator.permissions.query({ name: 'camera' as PermissionName });
                     camStatusState = camStatus.state;
                 } catch {
                     if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
@@ -63,12 +66,16 @@ const BranchPanel: React.FC = () => {
     // QR Code scanner hook
     useEffect(() => {
         let html5QrCode: Html5Qrcode | null = null;
+        let cancelled = false;
         if (isScannerOpen) {
             // Wait slightly for container to render in DOM
             const timer = setTimeout(() => {
-                const element = document.getElementById("qr-reader");
-                if (element) {
-                    html5QrCode = new Html5Qrcode("qr-reader");
+                void (async () => {
+                    const element = document.getElementById("qr-reader");
+                    if (!element || cancelled) return;
+                    const { Html5Qrcode: Html5QrcodeClass } = await import('html5-qrcode');
+                    if (cancelled) return;
+                    html5QrCode = new Html5QrcodeClass("qr-reader");
                     html5QrCode.start(
                         { facingMode: "environment" },
                         {
@@ -94,10 +101,11 @@ const BranchPanel: React.FC = () => {
                         toast.error('لم نتمكن من تشغيل الكاميرا. يرجى تفعيل صلاحية الكاميرا للموقع من إعدادات الهاتف/المتصفح.');
                         setIsScannerOpen(false);
                     });
-                }
+                })();
             }, 100);
 
             return () => {
+                cancelled = true;
                 clearTimeout(timer);
                 if (html5QrCode && html5QrCode.isScanning) {
                     html5QrCode.stop().catch(err => console.error('Error stopping scanner', err));
@@ -153,46 +161,16 @@ const BranchPanel: React.FC = () => {
     stateRef.current = { activeTab, isScannerOpen, showRejectDialog, showPartialDialog };
 
     const depth = (activeTab !== null ? 1 : 0) + ((isScannerOpen || showRejectDialog || showPartialDialog) ? 1 : 0);
-    const prevDepth = React.useRef(0);
-    const isHardwareBack = React.useRef(false);
-    const ignoreNextPop = React.useRef(false);
-
-    useEffect(() => {
-        if (depth > prevDepth.current) {
-            window.history.pushState({ trap: depth }, '');
-        } else if (depth < prevDepth.current) {
-            if (isHardwareBack.current) {
-                isHardwareBack.current = false;
-            } else {
-                if (window.history.state?.trap) {
-                    ignoreNextPop.current = true;
-                    window.history.go(depth - prevDepth.current);
-                }
-            }
+    useBackTrap(depth, () => {
+        const s = stateRef.current;
+        if (s.isScannerOpen || s.showRejectDialog || s.showPartialDialog) {
+            setIsScannerOpen(false);
+            setShowRejectDialog(false);
+            setShowPartialDialog(false);
+        } else if (s.activeTab) {
+            setActiveTab(null);
         }
-        prevDepth.current = depth;
-    }, [depth]);
-
-    useEffect(() => {
-        const handlePopState = () => {
-            if (ignoreNextPop.current) {
-                ignoreNextPop.current = false;
-                return;
-            }
-            isHardwareBack.current = true;
-            const s = stateRef.current;
-            if (s.isScannerOpen || s.showRejectDialog || s.showPartialDialog) {
-                setIsScannerOpen(false);
-                setShowRejectDialog(false);
-                setShowPartialDialog(false);
-            } else if (s.activeTab) {
-                setActiveTab(null);
-            }
-        };
-
-        window.addEventListener('popstate', handlePopState);
-        return () => window.removeEventListener('popstate', handlePopState);
-    }, []);
+    });
 
 
     // Search query matches
@@ -427,14 +405,14 @@ const BranchPanel: React.FC = () => {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
                 {activeTab === null ? (
                     /* Quick Action Category Cards */
-                    <div className="branch-actions-grid animate-fade-in" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+                    <div className="branch-actions-grid animate-fade-in">
                         {/* 1. Combined Search & Scan Card */}
                         <div 
                             onClick={() => setActiveTab('search')}
-                            className="glass hover-scale tap-effect"
+                            className="glass hover-scale tap-effect branch-action-tile branch-action-tile-wide"
                             style={{
-                                padding: '24px 20px',
-                                borderRadius: '16px',
+                                padding: '22px 18px',
+                                borderRadius: '18px',
                                 background: activeTab === 'search' ? 'linear-gradient(135deg, rgba(59, 130, 246, 0.15) 0%, rgba(59, 130, 246, 0.05) 100%)' : 'var(--surface-color)',
                                 border: activeTab === 'search' ? '2px solid var(--primary-color)' : '1px solid var(--border-color)',
                                 cursor: 'pointer',
@@ -444,26 +422,25 @@ const BranchPanel: React.FC = () => {
                                 gap: '12px',
                                 textAlign: 'center',
                                 transition: 'all 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
-                                boxShadow: activeTab === 'search' ? '0 10px 20px -5px rgba(59, 130, 246, 0.2)' : 'none',
-                                gridColumn: 'span 2'
+                                boxShadow: activeTab === 'search' ? '0 10px 20px -5px rgba(59, 130, 246, 0.2)' : 'none'
                             }}
                         >
-                            <div style={{ background: activeTab === 'search' ? 'var(--primary-color)' : 'rgba(59, 130, 246, 0.1)', color: activeTab === 'search' ? 'white' : 'var(--primary-color)', width: '86px', height: '86px', borderRadius: '18px', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.3s' }}>
-                                <Search size={46} />
+                            <div className="branch-tile-icon" style={{ background: activeTab === 'search' ? 'var(--primary-color)' : 'rgba(59, 130, 246, 0.1)', color: activeTab === 'search' ? 'white' : 'var(--primary-color)' }}>
+                                <Search size={34} />
                             </div>
                             <div>
-                                <h4 style={{ margin: '0 0 4px', fontSize: '18px', fontWeight: 800 }}>استلام طلب خدمة جديد</h4>
-                                <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>مسح الباركود (QR) أو البحث برقم الطلب</span>
+                                <h4 style={{ margin: '0 0 4px', fontSize: '17px', fontWeight: 800 }}>استلام طلب خدمة جديد</h4>
+                                <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>مسح الباركود (QR) أو البحث برقم الطلب</span>
                             </div>
                         </div>
 
                         {/* 2. Today's Operations Card */}
                         <div 
                             onClick={() => setActiveTab('today')}
-                            className="glass hover-scale tap-effect"
+                            className="glass hover-scale tap-effect branch-action-tile"
                             style={{
-                                padding: '24px 20px',
-                                borderRadius: '16px',
+                                padding: '22px 18px',
+                                borderRadius: '18px',
                                 background: activeTab === 'today' ? 'linear-gradient(135deg, rgba(139, 92, 246, 0.15) 0%, rgba(139, 92, 246, 0.05) 100%)' : 'var(--surface-color)',
                                 border: activeTab === 'today' ? '2px solid #8b5cf6' : '1px solid var(--border-color)',
                                 cursor: 'pointer',
@@ -476,27 +453,27 @@ const BranchPanel: React.FC = () => {
                                 boxShadow: activeTab === 'today' ? '0 10px 20px -5px rgba(139, 92, 246, 0.2)' : 'none'
                             }}
                         >
-                            <div style={{ background: activeTab === 'today' ? '#8b5cf6' : 'rgba(139, 92, 246, 0.1)', color: activeTab === 'today' ? 'white' : '#8b5cf6', width: '86px', height: '86px', borderRadius: '18px', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.3s' }}>
-                                <CheckCircle size={46} />
+                            <div className="branch-tile-icon" style={{ background: activeTab === 'today' ? '#8b5cf6' : 'rgba(139, 92, 246, 0.1)', color: activeTab === 'today' ? 'white' : '#8b5cf6' }}>
+                                <CheckCircle size={34} />
                             </div>
                             <div>
-                                <h4 style={{ margin: '0 0 4px', fontSize: '18px', fontWeight: 800 }}>
+                                <h4 style={{ margin: '0 0 4px', fontSize: '17px', fontWeight: 800 }}>
                                     عمليات اليوم
-                                    <span style={{ background: '#8b5cf6', color: 'white', fontSize: '10px', padding: '2px 6px', borderRadius: '10px', marginInlineStart: '6px', fontWeight: 800 }}>
+                                    <span style={{ background: '#8b5cf6', color: 'white', fontSize: '10px', padding: '2px 7px', borderRadius: '10px', marginInlineStart: '6px', fontWeight: 800 }}>
                                         {branchCompletedToday.length}
                                     </span>
                                 </h4>
-                                <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>المركبات المنجزة اليوم</span>
+                                <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>المركبات المنجزة اليوم</span>
                             </div>
                         </div>
 
                         {/* 3. Operations History Card */}
                         <div 
                             onClick={() => setActiveTab('history')}
-                            className="glass hover-scale tap-effect"
+                            className="glass hover-scale tap-effect branch-action-tile"
                             style={{
-                                padding: '24px 20px',
-                                borderRadius: '16px',
+                                padding: '22px 18px',
+                                borderRadius: '18px',
                                 background: activeTab === 'history' ? 'linear-gradient(135deg, rgba(16, 185, 129, 0.15) 0%, rgba(16, 185, 129, 0.05) 100%)' : 'var(--surface-color)',
                                 border: activeTab === 'history' ? '2px solid var(--success)' : '1px solid var(--border-color)',
                                 cursor: 'pointer',
@@ -509,17 +486,48 @@ const BranchPanel: React.FC = () => {
                                 boxShadow: activeTab === 'history' ? '0 10px 20px -5px rgba(16, 185, 129, 0.2)' : 'none'
                             }}
                         >
-                            <div style={{ background: activeTab === 'history' ? 'var(--success)' : 'rgba(16, 185, 129, 0.1)', color: activeTab === 'history' ? 'white' : 'var(--success)', width: '86px', height: '86px', borderRadius: '18px', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.3s' }}>
-                                <History size={46} />
+                            <div className="branch-tile-icon" style={{ background: activeTab === 'history' ? 'var(--success)' : 'rgba(16, 185, 129, 0.1)', color: activeTab === 'history' ? 'white' : 'var(--success)' }}>
+                                <History size={34} />
                             </div>
                             <div>
-                                <h4 style={{ margin: '0 0 4px', fontSize: '18px', fontWeight: 800 }}>
+                                <h4 style={{ margin: '0 0 4px', fontSize: '17px', fontWeight: 800 }}>
                                     سجل العمليات
-                                    <span style={{ background: 'var(--success)', color: 'white', fontSize: '10px', padding: '2px 6px', borderRadius: '10px', marginInlineStart: '6px', fontWeight: 800 }}>
+                                    <span style={{ background: 'var(--success)', color: 'white', fontSize: '10px', padding: '2px 7px', borderRadius: '10px', marginInlineStart: '6px', fontWeight: 800 }}>
                                         {branchAllProcessed.length}
                                     </span>
                                 </h4>
-                                <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>الأرشيف الكامل للفروع</span>
+                                <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>الأرشيف الكامل للفروع</span>
+                            </div>
+                        </div>
+
+                        {/* 4. Read-Only Company Prices Card */}
+                        <div
+                            onClick={() => setActiveTab('prices')}
+                            className="glass hover-scale tap-effect branch-action-tile branch-action-tile-wide"
+                            style={{
+                                padding: '22px 18px',
+                                borderRadius: '18px',
+                                background: 'var(--surface-color)',
+                                border: '1px solid var(--border-color)',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                alignItems: 'center',
+                                gap: '12px',
+                                textAlign: 'center',
+                                transition: 'all 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
+                            }}
+                        >
+                            <div className="branch-tile-icon" style={{ background: 'rgba(124, 58, 237, 0.12)', color: '#7c3aed' }}>
+                                <Tag size={34} />
+                            </div>
+                            <div>
+                                <h4 style={{ margin: '0 0 4px', fontSize: '17px', fontWeight: 800 }}>
+                                    أسعار الشركات المعتمدة
+                                </h4>
+                                <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                                    استعلام فوري بالصوت أو النص عن أسعار الكفرات والزيوت والخدمات (للقراءة فقط)
+                                </span>
                             </div>
                         </div>
                     </div>
@@ -975,6 +983,13 @@ const BranchPanel: React.FC = () => {
                         </div>
                     )}
                 </div>
+                {activeTab === 'prices' && (
+                    <div className="animate-fade-in">
+                        <React.Suspense fallback={<div style={{ textAlign: 'center', padding: '32px' }}>جاري تحميل أسعار الشركات...</div>}>
+                            <CompanyPricesView readOnly />
+                        </React.Suspense>
+                    </div>
+                )}
                 </div>
             )}
             </div>
