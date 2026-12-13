@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents } from 'react-leaflet';
-import { useSearchParams, Navigate } from 'react-router-dom';
+import { useSearchParams, useParams, Navigate } from 'react-router-dom';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import type { Language } from '../services/translations';
@@ -545,7 +545,12 @@ const ClientMap: React.FC = () => {
         return () => window.removeEventListener('langChange', handleLangChange);
     }, []);
 
+    const { branchRef } = useParams<{ branchRef?: string }>();
     const [searchParams] = useSearchParams();
+    const handledBranchRef = useRef<string | null>(null);
+    const cardSwipeRef = useRef<{ branchId: string; startX: number; startY: number; swiped: boolean } | null>(null);
+    const cardLongPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const cardLongPressFiredRef = useRef(false);
     const [driverRequestId, setDriverRequestId] = useState(searchParams.get('request') || searchParams.get('requestId') || '');
     const [showRqInput, setShowRqInput] = useState(() => Boolean(searchParams.get('request') || searchParams.get('requestId')));
     const [showOnlyTargeted, setShowOnlyTargeted] = useState(false);
@@ -571,6 +576,23 @@ const ClientMap: React.FC = () => {
             unsubCategories();
         };
     }, []);
+
+    // Smart Short Link (/b/:branchRef) — auto-focus and open branch card
+    useEffect(() => {
+        if (!branchRef || rawBranches.length === 0) return;
+        if (handledBranchRef.current === branchRef) return;
+        const decodedRef = decodeURIComponent(branchRef).trim().toLowerCase();
+        const matched = rawBranches.find((b) => {
+            const slug = b.name.trim().replace(/\s+/g, '-').toLowerCase();
+            return b.id.toLowerCase() === decodedRef || slug === decodedRef;
+        });
+        if (matched) {
+            handledBranchRef.current = branchRef;
+            setMapCenter([matched.latitude, matched.longitude]);
+            setMapZoom(16);
+            setSelectedBranch(matched);
+        }
+    }, [branchRef, rawBranches]);
 
     // Subscribe only to the specific request ID in URL/input (avoids leaking other companies' requests)
     useEffect(() => {
@@ -1139,6 +1161,7 @@ const ClientMap: React.FC = () => {
 
     const handleShare = async (branch: Branch) => {
         const mapsUrl = branch.mapUrl || `https://www.google.com/maps/search/?api=1&query=${branch.latitude},${branch.longitude}`;
+        const shortUrl = `${window.location.origin}/b/${encodeURIComponent(branch.id)}`;
         
         // Build rich text description with bold styling for WhatsApp
         const lines = [
@@ -1148,6 +1171,7 @@ const ClientMap: React.FC = () => {
             branch.managerName ? `👤 *${lang === 'ar' ? 'المسؤول' : 'Manager'}:* ${branch.managerName}` : '',
             branch.workingHours ? `⏰ *${lang === 'ar' ? 'الدوام' : 'Hours'}:* ${formatWorkingHoursLabel(branch.workingHours, lang)}` : '',
             branch.categories && branch.categories.length > 0 ? `⚙️ *${lang === 'ar' ? 'الخدمات' : 'Services'}:* ${branch.categories.join(' - ')}` : '',
+            `🔗 *${lang === 'ar' ? 'بطاقة الفرع' : 'Branch Card'}:* ${shortUrl}`,
             `\n${lang === 'ar' ? 'سلمان زمام الخالدي لخدمة السيارات' : 'Salman Al-Khalidi Auto Service'}`
         ].filter(Boolean);
 
@@ -1159,8 +1183,8 @@ const ClientMap: React.FC = () => {
         if (navigator.share) {
             try { await navigator.share(shareData); } catch { /* ignore */ }
         } else {
-            navigator.clipboard.writeText(`${shareData.text}\n🔗 موقع قوقل ماب: ${shareData.url}`);
-            toast.success(lang === 'ar' ? 'تم نسخ رابط قوقل ماب وتفاصيل الفرع بنجاح!' : 'Google Maps link and details copied successfully!');
+            navigator.clipboard.writeText(`${shareData.text}\n📍 موقع قوقل ماب: ${shareData.url}`);
+            toast.success(lang === 'ar' ? 'تم نسخ الرابط المختصر وموقع قوقل ماب بنجاح!' : 'Short link and Google Maps details copied!');
         }
     };
 
@@ -1856,7 +1880,66 @@ const ClientMap: React.FC = () => {
                                 <div
                                     key={b.id}
                                     className="branch-list-card"
-                                    onClick={() => setSelectedBranch(b)}
+                                    onTouchStart={(e) => {
+                                        const touch = e.touches[0];
+                                        if (!touch) return;
+                                        cardLongPressFiredRef.current = false;
+                                        cardSwipeRef.current = {
+                                            branchId: b.id,
+                                            startX: touch.clientX,
+                                            startY: touch.clientY,
+                                            swiped: false
+                                        };
+                                        if (cardLongPressTimerRef.current) clearTimeout(cardLongPressTimerRef.current);
+                                        cardLongPressTimerRef.current = setTimeout(() => {
+                                            cardLongPressFiredRef.current = true;
+                                            handleShare(b);
+                                        }, 550);
+                                    }}
+                                    onTouchMove={(e) => {
+                                        const touch = e.touches[0];
+                                        const state = cardSwipeRef.current;
+                                        if (!touch || !state) return;
+                                        if (Math.abs(touch.clientX - state.startX) > 12 || Math.abs(touch.clientY - state.startY) > 12) {
+                                            if (cardLongPressTimerRef.current) {
+                                                clearTimeout(cardLongPressTimerRef.current);
+                                                cardLongPressTimerRef.current = null;
+                                            }
+                                        }
+                                    }}
+                                    onTouchEnd={(e) => {
+                                        if (cardLongPressTimerRef.current) {
+                                            clearTimeout(cardLongPressTimerRef.current);
+                                            cardLongPressTimerRef.current = null;
+                                        }
+                                        const touch = e.changedTouches[0];
+                                        const state = cardSwipeRef.current;
+                                        if (!touch || !state || state.branchId !== b.id) return;
+                                        const dx = touch.clientX - state.startX;
+                                        const dy = touch.clientY - state.startY;
+                                        if (Math.abs(dx) > 75 && Math.abs(dy) < 48) {
+                                            state.swiped = true;
+                                            if (dx > 0) {
+                                                toast.success(lang === 'ar' ? 'جاري فتح الاتجاهات...' : 'Opening directions...');
+                                                handleNavigate(b);
+                                            } else if (b.phone) {
+                                                const waPhone = b.phone.startsWith('0') ? b.phone.substring(1) : b.phone;
+                                                toast.success(lang === 'ar' ? 'جاري فتح واتساب الفرع...' : 'Opening branch WhatsApp...');
+                                                window.open(`https://wa.me/966${waPhone}`, '_blank', 'noreferrer');
+                                            }
+                                        }
+                                    }}
+                                    onClick={() => {
+                                        if (cardLongPressFiredRef.current) {
+                                            cardLongPressFiredRef.current = false;
+                                            return;
+                                        }
+                                        if (cardSwipeRef.current?.swiped) {
+                                            cardSwipeRef.current.swiped = false;
+                                            return;
+                                        }
+                                        setSelectedBranch(b);
+                                    }}
                                 >
                                     {b.imageUrl && (
                                         <div style={{ height: '150px', width: '100%', marginBottom: '12px', borderRadius: '12px', overflow: 'hidden', border: '1px solid var(--border-color)' }}>
@@ -1940,6 +2023,10 @@ const ClientMap: React.FC = () => {
                                         <button onClick={(e) => { e.stopPropagation(); handleShare(b); }} style={{ background: 'var(--bg-color)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', padding: '10px 8px', borderRadius: '11px', fontWeight: 800, cursor: 'pointer', fontSize: '12.5px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px', minHeight: '42px' }}>
                                             <Share2 size={15} /> {lang === 'ar' ? 'مشاركة' : 'Share'}
                                         </button>
+                                    </div>
+                                    <div className="branch-swipe-hint desktop-hide">
+                                        <span>{lang === 'ar' ? '👉 اسحب يميناً: اتجاهات' : '👉 Swipe right: Directions'}</span>
+                                        <span>{lang === 'ar' ? '👈 يساراً: واتساب • مطولاً: مشاركة' : '👈 Left: WhatsApp • Hold: Share'}</span>
                                     </div>
                                 </div>
                             );

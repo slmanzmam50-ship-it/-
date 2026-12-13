@@ -127,6 +127,7 @@ function App() {
               <Route path="prices" element={<PricesPortal />} />
               <Route path="ai-prices" element={<Navigate to="/prices" replace />} />
               <Route path="map" element={<ClientMap />} />
+              <Route path="b/:branchRef" element={<ClientMap />} />
               <Route path="qr" element={<QrView />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
@@ -144,6 +145,7 @@ function App() {
               <Route path="prices" element={<PricesPortal />} />
               <Route path="ai-prices" element={<Navigate to="/prices" replace />} />
               <Route path="map" element={<ClientMap />} />
+              <Route path="b/:branchRef" element={<ClientMap />} />
               <Route path="qr" element={<QrView />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
@@ -161,6 +163,7 @@ function App() {
               <Route path="prices" element={<PricesPortal />} />
               <Route path="ai-prices" element={<Navigate to="/prices" replace />} />
               <Route path="map" element={<ClientMap />} />
+              <Route path="b/:branchRef" element={<ClientMap />} />
               <Route path="qr" element={<QrView />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
@@ -176,6 +179,7 @@ function App() {
               <Route path="login" element={<Login />} />
               <Route path="worker-login" element={<Login />} />
               <Route path="map" element={<ClientMap />} />
+              <Route path="b/:branchRef" element={<ClientMap />} />
               <Route path="qr" element={<QrView />} />
               <Route path="prices" element={<PricesPortal />} />
               <Route path="ai-prices" element={<Navigate to="/prices" replace />} />

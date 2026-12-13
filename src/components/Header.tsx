@@ -248,7 +248,7 @@ const Header: React.FC = () => {
                                 cursor: 'pointer',
                             }}
                         >
-                            V2
+                            V3
                         </span>
                         {portalBadgeLabel && (
                             <span className="header-route-pill mobile-hide">

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'zamam-khaldy-v2';
+const CACHE_NAME = 'zamam-khaldy-v3';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',

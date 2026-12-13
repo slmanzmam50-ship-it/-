@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Sparkles, ShieldCheck, Zap, MapPin, CheckCircle2, X } from 'lucide-react';
+import { Sparkles, Zap, MapPin, CheckCircle2, X } from 'lucide-react';
 
-export const APP_VERSION = 'V2';
+export const APP_VERSION = 'V3';
 const SEEN_VERSION_KEY = 'app_seen_version';
 
 const WhatsNewModal: React.FC = () => {
@@ -30,42 +30,42 @@ const WhatsNewModal: React.FC = () => {
     const highlights = isAr
         ? [
               {
-                  icon: <Zap size={18} color="#f59e0b" />,
-                  bg: 'rgba(245, 158, 11, 0.12)',
-                  title: 'سرعة فائقة وتحميل أسرع',
-                  desc: 'تقسيم ذكي للصفحات لتسريع فتح الخريطة وبوابات العمل على الجوال.',
+                  icon: <Sparkles size={18} color="#f59e0b" />,
+                  bg: 'rgba(245, 158, 11, 0.14)',
+                  title: 'هوية بصرية جديدة (V3)',
+                  desc: 'ألوان كحلي وعنبر مستوحاة من شبكات خدمة السيارات العالمية مع خط عربي أوضح.',
               },
               {
-                  icon: <ShieldCheck size={18} color="#10b981" />,
-                  bg: 'rgba(16, 185, 129, 0.12)',
-                  title: 'منظومة أمان وحماية متكاملة',
-                  desc: 'مصادقة وصلاحيات مخصصة لكل بوابة وحماية مشددة للبيانات والعمليات المالية.',
+                  icon: <Zap size={18} color="#10b981" />,
+                  bg: 'rgba(16, 185, 129, 0.14)',
+                  title: 'اختصارات اللمس والسحب على الجوال',
+                  desc: 'اسحب بطاقة الفرع يميناً للاتجاهات، يساراً للواتساب، أو اضغط مطولاً للمشاركة الفورية.',
               },
               {
                   icon: <MapPin size={18} color="#3b82f6" />,
-                  bg: 'rgba(59, 130, 246, 0.12)',
-                  title: 'تحديثات الخريطة والفواتير والعمال',
-                  desc: 'دقة كاملة في عرض حالات الفواتير وروابط QR وتحسين المظهر الليلي وإدارة كلمات المرور.',
+                  bg: 'rgba(59, 130, 246, 0.14)',
+                  title: 'روابط اختصار ذكية للفروع',
+                  desc: 'روابط مباشرة (/b/...) تفتح بطاقة الفرع وصورته على الخريطة بضغطة واحدة.',
               },
           ]
         : [
               {
-                  icon: <Zap size={18} color="#f59e0b" />,
-                  bg: 'rgba(245, 158, 11, 0.12)',
-                  title: 'Faster Load & Code Splitting',
-                  desc: 'Smart route-level loading for a noticeably faster mobile experience.',
+                  icon: <Sparkles size={18} color="#f59e0b" />,
+                  bg: 'rgba(245, 158, 11, 0.14)',
+                  title: 'New V3 Visual Identity',
+                  desc: 'Refined deep navy & amber automotive palette with crisp typography and unified cards.',
               },
               {
-                  icon: <ShieldCheck size={18} color="#10b981" />,
-                  bg: 'rgba(16, 185, 129, 0.12)',
-                  title: 'Enhanced Security & Permissions',
-                  desc: 'Role-based authentication and strict Firestore protection across all portals.',
+                  icon: <Zap size={18} color="#10b981" />,
+                  bg: 'rgba(16, 185, 129, 0.14)',
+                  title: 'Mobile Swipe & Hold Shortcuts',
+                  desc: 'Swipe right for directions, left for WhatsApp, or long-press any branch card to share.',
               },
               {
                   icon: <MapPin size={18} color="#3b82f6" />,
-                  bg: 'rgba(59, 130, 246, 0.12)',
-                  title: 'Map, Invoices & Worker Upgrades',
-                  desc: 'Accurate invoice statuses, faster QR loading, theme fixes, and worker password resets.',
+                  bg: 'rgba(59, 130, 246, 0.14)',
+                  title: 'Smart Branch Short Links',
+                  desc: 'Clean direct links (/b/...) that open any branch card and photo immediately.',
               },
           ];
 
