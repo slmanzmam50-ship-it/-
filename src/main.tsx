@@ -4,13 +4,13 @@ import './index.css';
 import App from './App.tsx';
 
 // Clean up legacy caches silently without forcing an immediate page reload flash
-const CACHE_CLEANUP_VERSION = 'v3.0.0';
+const CACHE_CLEANUP_VERSION = 'v3.1.0';
 if (localStorage.getItem('pwa_cache_ver') !== CACHE_CLEANUP_VERSION) {
   localStorage.setItem('pwa_cache_ver', CACHE_CLEANUP_VERSION);
   if ('caches' in window) {
     caches.keys().then((names) => {
       for (const name of names) {
-        if (name !== 'zamam-khaldy-v3') {
+        if (name !== 'zamam-khaldy-v3.1') {
           caches.delete(name);
         }
       }

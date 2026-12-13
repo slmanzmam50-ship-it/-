@@ -1,4 +1,4 @@
-const CACHE_NAME = 'zamam-khaldy-v3';
+const CACHE_NAME = 'zamam-khaldy-v3.1';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -24,6 +24,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  if (!event.request.url.startsWith(self.location.origin)) return;
 
   // Network first for navigation requests (HTML page)
   if (event.request.mode === 'navigate') {

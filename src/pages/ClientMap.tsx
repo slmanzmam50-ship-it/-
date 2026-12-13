@@ -83,7 +83,7 @@ const createBranchIcon = (branch: Branch, isOpen: boolean, activeRequest?: Servi
         <div class="custom-branch-marker-container" style="${shadowStyle}">
             <div class="marker-circle" style="border-color: ${hasRequest && !isTargeted ? '#64748b' : statusColor};">
                 ${safeImageUrl 
-                    ? `<img src="${safeImageUrl}" alt="${safeBranchName}" class="marker-img" />`
+                    ? `<img src="${safeImageUrl}" alt="${safeBranchName}" class="marker-img" referrerpolicy="no-referrer" />`
                     : `<div class="marker-placeholder">${placeholderSvg}</div>`
                 }
             </div>
@@ -252,7 +252,7 @@ const BranchDetailModal: React.FC<{
                         onClick={() => onImageClick(branch.imageUrl!)}
                         style={{ position: 'relative', height: '190px', overflow: 'hidden', borderRadius: '18px 18px 0 0', cursor: 'zoom-in', margin: '0 6px' }}
                     >
-                        <img src={branch.imageUrl} alt={branch.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                        <img src={branch.imageUrl} alt={branch.name} referrerPolicy="no-referrer" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                         <div style={{
                             position: 'absolute',
                             inset: 0,
@@ -1161,7 +1161,6 @@ const ClientMap: React.FC = () => {
 
     const handleShare = async (branch: Branch) => {
         const mapsUrl = branch.mapUrl || `https://www.google.com/maps/search/?api=1&query=${branch.latitude},${branch.longitude}`;
-        const shortUrl = `${window.location.origin}/b/${encodeURIComponent(branch.id)}`;
         
         // Build rich text description with bold styling for WhatsApp
         const lines = [
@@ -1171,7 +1170,6 @@ const ClientMap: React.FC = () => {
             branch.managerName ? `👤 *${lang === 'ar' ? 'المسؤول' : 'Manager'}:* ${branch.managerName}` : '',
             branch.workingHours ? `⏰ *${lang === 'ar' ? 'الدوام' : 'Hours'}:* ${formatWorkingHoursLabel(branch.workingHours, lang)}` : '',
             branch.categories && branch.categories.length > 0 ? `⚙️ *${lang === 'ar' ? 'الخدمات' : 'Services'}:* ${branch.categories.join(' - ')}` : '',
-            `🔗 *${lang === 'ar' ? 'بطاقة الفرع' : 'Branch Card'}:* ${shortUrl}`,
             `\n${lang === 'ar' ? 'سلمان زمام الخالدي لخدمة السيارات' : 'Salman Al-Khalidi Auto Service'}`
         ].filter(Boolean);
 
@@ -1183,8 +1181,8 @@ const ClientMap: React.FC = () => {
         if (navigator.share) {
             try { await navigator.share(shareData); } catch { /* ignore */ }
         } else {
-            navigator.clipboard.writeText(`${shareData.text}\n📍 موقع قوقل ماب: ${shareData.url}`);
-            toast.success(lang === 'ar' ? 'تم نسخ الرابط المختصر وموقع قوقل ماب بنجاح!' : 'Short link and Google Maps details copied!');
+            navigator.clipboard.writeText(`${shareData.text}\n🔗 موقع قوقل ماب: ${shareData.url}`);
+            toast.success(lang === 'ar' ? 'تم نسخ رابط قوقل ماب وتفاصيل الفرع بنجاح!' : 'Google Maps link and details copied successfully!');
         }
     };
 
@@ -1757,7 +1755,7 @@ const ClientMap: React.FC = () => {
                                                     onClick={() => setLightboxImage(b.imageUrl || null)}
                                                     style={{ height: '108px', width: '100%', marginBottom: '8px', borderRadius: '12px', overflow: 'hidden', cursor: 'zoom-in', border: '1px solid var(--border-color)' }}
                                                 >
-                                                    <img src={b.imageUrl} alt={b.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                                    <img src={b.imageUrl} alt={b.name} referrerPolicy="no-referrer" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                                                 </div>
                                             )}
 
