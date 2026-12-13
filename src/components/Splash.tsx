@@ -56,7 +56,8 @@ const Splash: React.FC<{ onComplete: () => void }> = ({ onComplete }) => {
             onClick={onComplete}
             style={{
                 position: 'fixed', inset: 0, zIndex: 99999,
-                backgroundColor: '#050a15',
+                backgroundColor: '#060c1a',
+                backgroundImage: 'radial-gradient(circle at 50% 35%, rgba(29, 78, 216, 0.16) 0%, transparent 55%), radial-gradient(circle at 50% 60%, rgba(245, 158, 11, 0.08) 0%, transparent 50%)',
                 display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
                 overflow: 'hidden',
                 cursor: 'pointer',
@@ -75,13 +76,14 @@ const Splash: React.FC<{ onComplete: () => void }> = ({ onComplete }) => {
                     top: 'max(16px, env(safe-area-inset-top))',
                     left: '16px',
                     zIndex: 30,
-                    background: 'rgba(255,255,255,0.1)',
+                    background: 'rgba(255,255,255,0.08)',
                     border: '1px solid rgba(255,255,255,0.18)',
                     color: '#e2e8f0',
                     borderRadius: '999px',
                     padding: '6px 14px',
                     fontSize: '12px',
-                    fontWeight: 700
+                    fontWeight: 700,
+                    backdropFilter: 'blur(8px)'
                 }}
             >
                 تخطي
@@ -89,64 +91,80 @@ const Splash: React.FC<{ onComplete: () => void }> = ({ onComplete }) => {
             {/* Pulsing Aura */}
             <div style={{
                 position: 'absolute', width: '90vw', height: '90vw',
-                background: 'radial-gradient(circle, rgba(59,130,246,0.1) 0%, transparent 60%)',
-                animation: 'pulseGlow 2.5s infinite alternate'
+                background: 'radial-gradient(circle, rgba(59,130,246,0.12) 0%, transparent 60%)',
+                animation: 'pulseGlow 2.4s infinite alternate'
             }} />
 
-            {/* Title & Logo (No Loading Bar) */}
+            {/* Title & Logo with V3 Orbital Ring */}
             <div style={{
-                position: 'absolute', top: '8%', left: '50%', transform: 'translateX(-50%)',
+                position: 'absolute', top: '7%', left: '50%', transform: 'translateX(-50%)',
                 display: 'flex', flexDirection: 'column', alignItems: 'center',
-                opacity: phase >= 1 ? 1 : 0, transition: 'opacity 0.3s ease', zIndex: 20
+                opacity: phase >= 1 ? 1 : 0, transition: 'opacity 0.3s ease', zIndex: 20,
+                width: '90%', textAlign: 'center'
             }}>
-                <img 
-                    src="/logo.png" 
-                    alt="Logo" 
-                    style={{ 
-                        width: '90px', height: '90px', objectFit: 'contain',
-                        filter: 'drop-shadow(0 0 15px rgba(249,115,22,0.5)) drop-shadow(0 0 30px rgba(255,255,255,0.2))',
-                        transform: phase >= 1 ? 'scale(1)' : 'scale(0.8)',
-                        transition: 'transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1)'
-                    }} 
-                />
+                <div style={{ position: 'relative', width: '104px', height: '104px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <div className="v3-orbit-ring" />
+                    <img 
+                        src="/logo.png" 
+                        alt="Logo" 
+                        style={{ 
+                            width: '84px', height: '84px', objectFit: 'contain', position: 'relative', zIndex: 2,
+                            filter: 'drop-shadow(0 0 16px rgba(245,158,11,0.45)) drop-shadow(0 0 28px rgba(59,130,246,0.28))',
+                            transform: phase >= 1 ? 'scale(1)' : 'scale(0.8)',
+                            transition: 'transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1)'
+                        }} 
+                    />
+                </div>
                 <h1 style={{
-                    color: 'white', margin: '12px 0 6px', fontSize: '24px', fontWeight: 800,
-                    textShadow: '0 4px 15px rgba(0,0,0,0.8)', letterSpacing: '-0.5px'
+                    color: 'white', margin: '10px 0 6px', fontSize: '23px', fontWeight: 800,
+                    textShadow: '0 4px 18px rgba(0,0,0,0.85)', letterSpacing: '-0.3px'
                 }}>
                     سلمان زمام الخالدي
                 </h1>
-                <p style={{
-                    color: '#94a3b8', margin: 0, fontSize: '13px', fontWeight: 600,
-                    letterSpacing: '1px', textTransform: 'uppercase'
-                }}>شبكة الفروع الوطنية</p>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                    <p style={{
+                        color: '#cbd5e1', margin: 0, fontSize: '13px', fontWeight: 600,
+                        letterSpacing: '0.5px'
+                    }}>شبكة الفروع الوطنية</p>
+                    <span style={{
+                        fontSize: '10px', fontWeight: 900, padding: '2px 8px', borderRadius: '999px',
+                        background: 'linear-gradient(135deg, #f59e0b 0%, #ea580c 100%)',
+                        color: '#ffffff', boxShadow: '0 2px 10px rgba(245, 158, 11, 0.4)'
+                    }}>V3</span>
+                </div>
             </div>
 
             {/* Geographic Map */}
             <div style={{
                 position: 'absolute',
-                top: '55%', left: '50%',
+                top: '56%', left: '50%',
                 transform: 'translate(-50%, -50%)',
                 width: '100%', maxWidth: '650px',
                 aspectRatio: '1/1',
             }}>
                 <svg viewBox="-5 -5 110 110" style={{ width: '100%', height: '100%', overflow: 'visible' }}>
+                    <defs>
+                        <linearGradient id="v3-arc-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+                            <stop offset="0%" stopColor="#f59e0b" stopOpacity="0.95" />
+                            <stop offset="50%" stopColor="#38bdf8" stopOpacity="0.85" />
+                            <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.95" />
+                        </linearGradient>
+                    </defs>
                     
                     {/* The Saudi Arabia True Shape */}
                     <path 
                         d={KSAPath}
-                        fill="rgba(59,130,246,0.05)"
-                        stroke="rgba(59,130,246,0.35)"
-                        strokeWidth="0.4"
+                        fill="rgba(29, 78, 216, 0.08)"
+                        stroke="rgba(56, 189, 248, 0.45)"
+                        strokeWidth="0.45"
                         strokeLinejoin="round"
                         className={phase >= 1 ? 'draw-map' : 'hide-map'}
                     />
 
                     {/* Flight arcs (HQ to branches sequentially) */}
                     {branches.map((c, i) => {
-                        // Calculate an upward curve control point
                         const midX = (hq.x + c.x) / 2;
                         const midY = (hq.y + c.y) / 2;
-                        // Push the control point "up" (lower Y value) to make an arc
                         const curveFactor = 15 + ((i * 7) % 10);
                         const cx = midX;
                         const cy = midY - curveFactor;
@@ -156,8 +174,8 @@ const Splash: React.FC<{ onComplete: () => void }> = ({ onComplete }) => {
                                 key={`arc-${c.id}`}
                                 d={`M ${hq.x} ${hq.y} Q ${cx} ${cy} ${c.x} ${c.y}`}
                                 fill="none"
-                                stroke="rgba(249,115,22,0.8)"
-                                strokeWidth="0.4"
+                                stroke="url(#v3-arc-grad)"
+                                strokeWidth="0.45"
                                 pathLength="1"
                                 className="flight-arc"
                                 style={{
@@ -173,16 +191,22 @@ const Splash: React.FC<{ onComplete: () => void }> = ({ onComplete }) => {
                         opacity: phase >= 1 ? 1 : 0,
                         transition: 'opacity 0.3s ease'
                     }}>
-                        <circle cx={hq.x} cy={hq.y} r={3.5} fill="rgba(249,115,22,0.5)" filter="blur(1.5px)" />
-                        <circle cx={hq.x} cy={hq.y} r={1.6} fill="#f97316" />
+                        <circle cx={hq.x} cy={hq.y} r={3.8} fill="rgba(245,158,11,0.45)" filter="blur(1.5px)" />
+                        <circle cx={hq.x} cy={hq.y} r={1.8} fill="#f59e0b" />
                     </g>
                     
-                    {/* HQ Radar */}
+                    {/* HQ Dual Radar Waves */}
                     {phase >= 1 && (
-                        <circle cx={hq.x} cy={hq.y} r="0" fill="none" stroke="#f97316" strokeWidth="0.8">
-                            <animate attributeName="r" values="0; 45" dur="1s" begin="0.2s" keyTimes="0; 1" keySplines="0.1 0.8 0.3 1" calcMode="spline" fill="freeze" />
-                            <animate attributeName="opacity" values="1; 0" dur="1s" begin="0.2s" keyTimes="0; 1" keySplines="0.1 0.8 0.3 1" calcMode="spline" fill="freeze" />
-                        </circle>
+                        <>
+                            <circle cx={hq.x} cy={hq.y} r="0" fill="none" stroke="#f59e0b" strokeWidth="0.75">
+                                <animate attributeName="r" values="0; 48" dur="1.1s" begin="0.15s" keyTimes="0; 1" keySplines="0.1 0.8 0.3 1" calcMode="spline" fill="freeze" />
+                                <animate attributeName="opacity" values="0.95; 0" dur="1.1s" begin="0.15s" keyTimes="0; 1" keySplines="0.1 0.8 0.3 1" calcMode="spline" fill="freeze" />
+                            </circle>
+                            <circle cx={hq.x} cy={hq.y} r="0" fill="none" stroke="#38bdf8" strokeWidth="0.55">
+                                <animate attributeName="r" values="0; 38" dur="1s" begin="0.35s" keyTimes="0; 1" keySplines="0.1 0.8 0.3 1" calcMode="spline" fill="freeze" />
+                                <animate attributeName="opacity" values="0.8; 0" dur="1s" begin="0.35s" keyTimes="0; 1" keySplines="0.1 0.8 0.3 1" calcMode="spline" fill="freeze" />
+                            </circle>
+                        </>
                     )}
 
                     {/* Branch Nodes pop sequentially AFTER their flight land */}
@@ -191,19 +215,16 @@ const Splash: React.FC<{ onComplete: () => void }> = ({ onComplete }) => {
                             animationDelay: `${i * staggerTime + flightDuration}ms`,
                             animationPlayState: phase >= 2 ? 'running' : 'paused'
                         }}>
-                            {/* Glow */}
-                            <circle cx={c.x} cy={c.y} r={2.0} fill="rgba(59,130,246,0.6)" filter="blur(1px)" />
-                            {/* Core */}
-                            <circle cx={c.x} cy={c.y} r={1.0} fill="#cbfb45" />
+                            <circle cx={c.x} cy={c.y} r={2.2} fill="rgba(245,158,11,0.55)" filter="blur(1px)" />
+                            <circle cx={c.x} cy={c.y} r={1.05} fill="#fbbf24" />
                             
-                            {/* City Name labels */}
                             {(c.id === 'jeddah' || c.id === 'dammam' || c.id === 'jizan' || c.id === 'tabuk' || c.id === 'abha' || c.id === 'buraydah') && (
                                 <text 
                                     x={c.id === 'jeddah' || c.id === 'tabuk' ? c.x - 2.5 : c.x + 2.5} 
                                     y={c.y + 0.8} 
-                                    fill="rgba(255,255,255,0.95)" 
+                                    fill="rgba(248,250,252,0.95)" 
                                     fontSize="2.6" 
-                                    fontFamily="system-ui"
+                                    fontFamily="inherit"
                                     fontWeight="700"
                                     textAnchor={c.id === 'jeddah' || c.id === 'tabuk' ? "end" : "start"}
                                 >
@@ -215,7 +236,44 @@ const Splash: React.FC<{ onComplete: () => void }> = ({ onComplete }) => {
                 </svg>
             </div>
 
+            {/* Bottom Coverage Trust Pill */}
+            <div style={{
+                position: 'absolute',
+                bottom: 'max(28px, env(safe-area-inset-bottom))',
+                left: '50%',
+                transform: phase >= 2 ? 'translate(-50%, 0)' : 'translate(-50%, 10px)',
+                opacity: phase >= 2 ? 1 : 0,
+                transition: 'opacity 0.45s ease, transform 0.45s ease',
+                zIndex: 20,
+                background: 'rgba(15, 23, 42, 0.72)',
+                border: '1px solid rgba(245, 158, 11, 0.3)',
+                backdropFilter: 'blur(10px)',
+                borderRadius: '999px',
+                padding: '8px 18px',
+                color: '#f8fafc',
+                fontSize: '12px',
+                fontWeight: 700,
+                whiteSpace: 'nowrap',
+                boxShadow: '0 8px 24px rgba(0, 0, 0, 0.35)'
+            }}>
+                تغطية شاملة • خدمات صيانة متكاملة في جميع مناطق المملكة
+            </div>
+
             <style>{`
+                .v3-orbit-ring {
+                    position: absolute;
+                    inset: 0;
+                    border-radius: 50%;
+                    border: 1.5px solid transparent;
+                    border-top-color: #f59e0b;
+                    border-right-color: rgba(56, 189, 248, 0.65);
+                    animation: v3Spin 2.4s linear infinite;
+                    box-shadow: 0 0 22px rgba(245, 158, 11, 0.18);
+                }
+                @keyframes v3Spin {
+                    from { transform: rotate(0deg); }
+                    to { transform: rotate(360deg); }
+                }
                 .hide-map { stroke-dasharray: 400; stroke-dashoffset: 400; opacity: 0; }
                 .draw-map { stroke-dasharray: 400; stroke-dashoffset: 0; opacity: 1; transition: stroke-dashoffset 0.8s ease-out, opacity 0.2s; }
                 

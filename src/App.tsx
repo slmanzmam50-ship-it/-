@@ -45,7 +45,14 @@ const PublicIndex = () => {
 function App() {
   const [showSplash, setShowSplash] = useState(() => {
     const path = window.location.pathname;
-    if (path.includes('/worker') || path.includes('/map')) return false;
+    if (
+      path.includes('/worker') ||
+      path.includes('/map') ||
+      path.startsWith('/qr') ||
+      path.startsWith('/b/')
+    ) {
+      return false;
+    }
     if (sessionStorage.getItem('splash_seen') === '1') return false;
     return true;
   });
@@ -202,16 +209,11 @@ function App() {
       <Toaster position="top-center" reverseOrder={false} />
       <InstallPWA />
 
-      {showSplash ? (
-        <Splash onComplete={handleSplashComplete} />
-      ) : (
-        <>
-          <WhatsNewModal />
-          <Suspense fallback={<RouteLoader />}>
-            {renderRoutes()}
-          </Suspense>
-        </>
-      )}
+      {showSplash && <Splash onComplete={handleSplashComplete} />}
+      {!showSplash && <WhatsNewModal />}
+      <Suspense fallback={<RouteLoader />}>
+        {renderRoutes()}
+      </Suspense>
     </BrowserRouter>
   );
 }
