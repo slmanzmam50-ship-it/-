@@ -1173,15 +1173,65 @@ const ClientMap: React.FC = () => {
             `\n${lang === 'ar' ? 'سلمان زمام الخالدي لخدمة السيارات' : 'Salman Al-Khalidi Auto Service'}`
         ].filter(Boolean);
 
-        const shareData = {
-            title: branch.name,
-            text: lines.join('\n'),
-            url: mapsUrl
-        };
+        const shareText = lines.join('\n');
+        const fullTextWithMap = `${shareText}\n🔗 ${lang === 'ar' ? 'موقع قوقل ماب' : 'Google Maps'}: ${mapsUrl}`;
+
         if (navigator.share) {
-            try { await navigator.share(shareData); } catch { /* ignore */ }
+            if (branch.imageUrl && typeof navigator.canShare === 'function') {
+                try {
+                    const fetchImageBlob = async (url: string): Promise<Blob | null> => {
+                        try {
+                            const res = await fetch(url, { signal: AbortSignal.timeout(3500) });
+                            if (res.ok) {
+                                const b = await res.blob();
+                                if (b.type.startsWith('image/')) return b;
+                            }
+                        } catch {
+                            // fallback to same-origin proxy for CORS-restricted images
+                        }
+                        if (/^https?:\/\//i.test(url)) {
+                            try {
+                                const proxyRes = await fetch(`/api/fetch-map-image?url=${encodeURIComponent(url)}`, {
+                                    signal: AbortSignal.timeout(4000)
+                                });
+                                if (proxyRes.ok) {
+                                    const b = await proxyRes.blob();
+                                    if (b.type.startsWith('image/')) return b;
+                                }
+                            } catch {
+                                // ignore proxy failure
+                            }
+                        }
+                        return null;
+                    };
+
+                    const blob = await fetchImageBlob(branch.imageUrl);
+                    if (blob) {
+                        const ext = blob.type.includes('png') ? 'png' : blob.type.includes('webp') ? 'webp' : 'jpg';
+                        const file = new File([blob], `branch-${branch.id}.${ext}`, { type: blob.type || 'image/jpeg' });
+                        if (navigator.canShare({ files: [file] })) {
+                            await navigator.share({
+                                files: [file],
+                                title: branch.name,
+                                text: fullTextWithMap
+                            });
+                            return;
+                        }
+                    }
+                } catch (err) {
+                    if ((err as { name?: string })?.name === 'AbortError') return;
+                }
+            }
+
+            try {
+                await navigator.share({
+                    title: branch.name,
+                    text: shareText,
+                    url: mapsUrl
+                });
+            } catch { /* ignore */ }
         } else {
-            navigator.clipboard.writeText(`${shareData.text}\n🔗 موقع قوقل ماب: ${shareData.url}`);
+            navigator.clipboard.writeText(fullTextWithMap);
             toast.success(lang === 'ar' ? 'تم نسخ رابط قوقل ماب وتفاصيل الفرع بنجاح!' : 'Google Maps link and details copied successfully!');
         }
     };
